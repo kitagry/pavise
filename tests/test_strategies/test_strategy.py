@@ -218,6 +218,19 @@ def test_choices_come_from_literal_and_in_after_the_other_validators(backend: Ba
     assert set(column(df, "maybe")) == {"a", "b", None}
 
 
+class DateChoicesSchema(Protocol):
+    at: Annotated[datetime, In([date(2020, 1, 1), datetime(2020, 1, 2, 12)])]
+    day: Annotated[date, In([date(2020, 1, 1)])]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_date_allowed_in_a_datetime_column_is_generated_as_midnight(backend: Backend):
+    """In reads a date as midnight on a datetime column, so it may be generated as such"""
+    df = generate(DateChoicesSchema, backend, rows=100, seed=0)
+
+    assert set(column(df, "at")) == {datetime(2020, 1, 1), datetime(2020, 1, 2, 12)}
+
+
 class UniqueSchema(Protocol):
     id: Annotated[int, Unique()]
     name: Annotated[str, Unique(), MaxLen(3)]

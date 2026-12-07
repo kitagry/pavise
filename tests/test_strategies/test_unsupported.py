@@ -91,10 +91,6 @@ class NoneLiteralSchema(Protocol):
     value: Literal[None]
 
 
-class DateInDatetimeSchema(Protocol):
-    value: Annotated[datetime, In([date(2020, 1, 1)])]
-
-
 class UniqueBoolSchema(Protocol):
     flag: Annotated[bool, Unique()]
 
@@ -120,7 +116,6 @@ class UniqueBoolSchema(Protocol):
         (InfiniteIntBoundSchema, r"'value'.*no value"),
         (NanBoundSchema, r"'value'.*Ge bound nan"),
         (NoneLiteralSchema, r"'value'.*without a non-None value"),
-        (DateInDatetimeSchema, r"'value'.*no value"),
     ],
 )
 def test_unsupported_schemas_are_rejected_on_creation(backend: Backend, schema: type, message: str):

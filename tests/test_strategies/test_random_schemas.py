@@ -83,8 +83,7 @@ def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
             validators.append(validator)
             if draw(st.booleans()):
                 validators.append(Lt(high))
-        # pandas 3 does not match dates in a date column: https://github.com/kitagry/pavise/issues/134
-        elif kind is not date and draw(st.booleans()):
+        elif draw(st.booleans()):
             validators.append(In([low, high]))
     if index:
         # pavise validates the pandas index against Python types only

@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 import polars as pl
 import pytest
@@ -161,7 +161,7 @@ def _validate(frame_type: str, schema: type, df: pl.DataFrame) -> None:
     ],
 )
 def test_in_validator_matches_a_date_with_midnight_on_a_datetime_column(
-    frame_type: str, unit: str, allowed: list[Any]
+    frame_type: str, unit: Literal["ms", "us", "ns"], allowed: list[Any]
 ) -> None:
     """A date in In is midnight of that day on a Datetime column, as a date bound is"""
 
@@ -183,12 +183,13 @@ def test_in_validator_matches_a_date_with_midnight_on_a_datetime_column(
             lambda pd, np: [np.datetime64("2024-01-01T00:00:00.000000000")], id="datetime64-ns"
         ),
         pytest.param(
-            lambda pd, np: [np.datetime64("NaT", "ns"), np.datetime64("2024-01")], id="datetime64-month"
+            lambda pd, np: [np.datetime64("NaT", "ns"), np.datetime64("2024-01")],
+            id="datetime64-month",
         ),
     ],
 )
 def test_in_validator_matches_pandas_and_numpy_datetimes_on_a_datetime_column(
-    frame_type: str, unit: str, make_allowed: Callable[[Any, Any], list[Any]]
+    frame_type: str, unit: Literal["ms", "us", "ns"], make_allowed: Callable[[Any, Any], list[Any]]
 ) -> None:
     pd = pytest.importorskip("pandas")
     np = pytest.importorskip("numpy")
