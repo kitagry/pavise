@@ -10,7 +10,9 @@ from hypothesis.errors import InvalidArgument
 from pavise._strategies.strategy import Backend, dataframes
 from pavise.validators import (
     Ge,
+    Gt,
     In,
+    Lt,
     MaxLen,
     MinLen,
     Range,
@@ -45,6 +47,14 @@ class EmptyRangeSchema(Protocol):
 
 class EmptyFloatRangeSchema(Protocol):
     value: Annotated[float, Ge(2), Range(0, 1)]
+
+
+class AboveInfinitySchema(Protocol):
+    value: Annotated[float, Gt(float("inf"))]
+
+
+class BelowInfinitySchema(Protocol):
+    value: Annotated[float, Lt(float("-inf"))]
 
 
 class NoAllowedValueSchema(Protocol):
@@ -105,6 +115,8 @@ class UniqueBoolSchema(Protocol):
         (AnySchema, r"'value'.*Any"),
         (EmptyRangeSchema, r"'value'.*no value"),
         (EmptyFloatRangeSchema, r"'value'.*no value"),
+        (AboveInfinitySchema, r"'value'.*no value"),
+        (BelowInfinitySchema, r"'value'.*no value"),
         (NoAllowedValueSchema, r"'value'.*no value"),
         (LengthsSchema, r"'value'.*no value"),
         (LengthOnIntSchema, r"'value'.*MinLen"),
