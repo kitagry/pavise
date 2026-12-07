@@ -691,19 +691,38 @@ class AnyValueSchema(Protocol):
     v: Annotated[Any | None, Unique()]
 
 
-def test_unique_validator_keeps_struct_null_judgement_consistent():
-    """A struct column reports the same duplicates whether or not other duplicates exist"""
+def test_unique_validator_tells_null_struct_from_all_null_struct():
+    """An all-null struct is a non-null value, so it differs from a null struct"""
     struct = pl.Struct({"a": pl.Int64})
-    alone = pl.DataFrame({"v": pl.Series([{"a": None}, None], dtype=struct)})
-    with_other = pl.DataFrame(
-        {"v": pl.Series([{"a": None}, None, {"a": 1}, {"a": 1}], dtype=struct)}
-    )
-    with pytest.raises(ValidationError) as alone_info:
-        DataFrame[AnyValueSchema](alone)
-    with pytest.raises(ValidationError) as with_other_info:
-        DataFrame[AnyValueSchema](with_other)
-    assert [row for row, _ in alone_info.value.invalid_samples] == [0, 1]
-    assert [row for row, _ in with_other_info.value.invalid_samples] == [0, 1, 2, 3]
+    df = pl.DataFrame({"v": pl.Series([{"a": None}, None], dtype=struct)})
+    result = DataFrame[AnyValueSchema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+def test_unique_validator_keeps_struct_null_judgement_consistent():
+    """Other duplicates do not make a null and an all-null struct count as duplicates"""
+    struct = pl.Struct({"a": pl.Int64})
+    df = pl.DataFrame({"v": pl.Series([{"a": None}, None, {"a": 1}, {"a": 1}], dtype=struct)})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [2, 3]
+
+
+def test_unique_validator_tells_null_from_all_null_in_nested_struct():
+    """A null inner struct differs from an inner struct whose fields are all null"""
+    struct = pl.Struct({"a": pl.Struct({"b": pl.Int64})})
+    df = pl.DataFrame({"v": pl.Series([{"a": {"b": None}}, {"a": None}, None], dtype=struct)})
+    result = DataFrame[AnyValueSchema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+def test_unique_validator_rejects_repeated_null_and_all_null_structs():
+    """Null structs equal each other, and so do all-null structs"""
+    struct = pl.Struct({"a": pl.Int64})
+    df = pl.DataFrame({"v": pl.Series([{"a": None}, None, {"a": None}, None], dtype=struct)})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 1, 2, 3]
 
 
 class UnionUniqueSchema(Protocol):
