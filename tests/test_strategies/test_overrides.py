@@ -13,6 +13,8 @@ from hypothesis.errors import InvalidArgument, NoSuchExample
 from pavise._strategies.strategy import Backend, dataframes
 from pavise.validators import Custom, MaxLen, MinLen, Range, Regex, Unique
 
+from ._examples import first_example
+
 BACKENDS: list[Backend] = ["pandas", "polars"]
 QUICK = settings(max_examples=30, database=None, deadline=None)
 
@@ -34,6 +36,27 @@ def draw_all(strategy: Any, examples: int = 30) -> list[Any]:
 
     collect()
     return drawn[:examples]
+
+
+def counted(values: st.SearchStrategy[Any], draws: list[Any]) -> st.SearchStrategy[Any]:
+    """``values``, with every value drawn appended to ``draws``."""
+
+    def record(value: Any) -> Any:
+        draws.append(value)
+        return value
+
+    return values.map(record)
+
+
+def per_example(frames: st.SearchStrategy[Any], draws: list[Any]) -> st.SearchStrategy[Any]:
+    """``frames``, with ``draws`` holding only the values drawn for the current example."""
+
+    @st.composite
+    def strategy(draw: st.DrawFn) -> Any:
+        draws.clear()
+        return draw(frames)
+
+    return strategy()
 
 
 class ContactSchema(Protocol):
@@ -91,7 +114,7 @@ def test_an_override_of_the_wrong_type_is_rejected_when_drawn(backend: Backend):
     strategy = dataframes(ContactSchema, backend, overrides={"age": st.just(1.5)}, min_rows=1)
 
     with pytest.raises(InvalidArgument, match=r"'age'.*1\.5.*int"):
-        find(strategy, lambda df: True, settings=settings(database=None))
+        first_example(strategy)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -101,7 +124,7 @@ def test_an_override_whose_values_a_validator_always_rejects_names_both(backend:
     )
 
     with pytest.raises(InvalidArgument, match=r"'age'.*override.*Range"):
-        find(strategy, lambda df: True, settings=settings(database=None))
+        first_example(strategy)
 
 
 class RareCodeSchema(Protocol):
@@ -224,7 +247,7 @@ def test_a_pool_whose_simplest_value_is_rejected_still_gives_values(backend: Bac
     # hypothesis tries the simplest example first, which draws "a" and "" every time
     strategy = dataframes(LongCodeSchema, backend, overrides={"name": st.text()}, min_rows=1)
 
-    df = find(strategy, lambda df: True, settings=settings(database=None))
+    df = first_example(strategy)
 
     assert all(len(v) >= 3 for v in column(df, "code"))
     assert all(len(v) >= 1 for v in column(df, "name"))
@@ -267,3 +290,41 @@ def test_unique_pooled_columns_hold_as_many_rows_as_their_strategy_has_values(
     for df in draw_all(strategy):
         assert len(df) <= 2
         assert set(column(df, "picked")) <= {"x", "y", "z"}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_unique_pooled_column_stops_drawing_once_its_strategy_runs_out_of_values(
+    backend: Backend,
+):
+    draws: list[Any] = []
+    picked = counted(st.sampled_from(["x", "y", "z"]), draws)
+    strategy = per_example(
+        dataframes(UniqueLetterSchema, backend, overrides={"picked": picked}), draws
+    )
+
+    # Rows are drawn up to 1,000, yet the strategy has 3 values: drawing as many values as rows
+    # makes every example large for hypothesis to replay and shrink
+    @settings(QUICK)
+    @given(strategy)
+    def draws_few(df: Any) -> None:
+        assert len(draws) <= 20
+
+    draws_few()
+
+
+class UniqueNumberSchema(Protocol):
+    picked: Annotated[int, Unique()]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_unique_pooled_column_fills_min_rows_close_to_the_values_of_its_strategy(
+    backend: Backend,
+):
+    # Drawing 50 of 60 values brings repeated ones in a row by chance, long before the
+    # strategy runs out of values
+    strategy = dataframes(
+        UniqueNumberSchema, backend, overrides={"picked": st.integers(0, 59)}, min_rows=50
+    )
+
+    for df in draw_all(strategy):
+        assert len(df) >= 50

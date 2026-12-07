@@ -49,6 +49,11 @@ _REJECTS: dict[str, Reject] = {"pandas": reject_pandas, "polars": reject_polars}
 UNIQUE_POOL_LIMIT = 100
 # Pools drawn again within one example before giving up on it
 POOL_ATTEMPTS = 10
+# Accepted values drawn in a row that are all already in a unique pool for it to stop, at least:
+# its strategy may have fewer distinct values than rows, and every value drawn makes the example
+# larger for hypothesis to replay and shrink. A pool stops after as many such values as it has
+# when that is more, as a strategy with more values than the pool repeats them more by chance.
+STALE_DRAWS = 5
 # Distinct values a strategy must have given in one example, all rejected and none ever accepted
 # before, for it to be reported as giving no accepted value. hypothesis starts with examples
 # drawing the simplest values over and over, such as "" from st.text(), and a validator rejecting
@@ -162,30 +167,46 @@ def _draw_pool(
 ) -> np.ndarray:
     """Accepted values drawn from ``plan.pool``.
 
-    A unique column gets up to ``rows`` distinct values, drawn one by one until no more new ones
-    come, as a strategy may have fewer distinct values than rows. Values the validators reject
+    A unique column gets up to ``rows`` distinct values, drawn a few at a time until
+    ``STALE_DRAWS`` accepted values in a row, or as many as the pool has if more, bring no new
+    one, as a strategy may have fewer distinct values than rows. Values the validators reject
     are left out.
     """
     assert plan.pool is not None
     target = rows if plan.unique else min(rows, 1)
     pool = to_array(plan, [])
     seen: dict[str, Any] = {}
-    for _ in range(POOL_ATTEMPTS):
-        if len(pool) >= target:
-            break
+    known: set[Any] = set()
+    stale = 0
+    # Validators check a few values at once, as checking them one by one is slow. While they
+    # reject some, the batch doubles, so that a strategy they accept few values of is checked
+    # a few times only, without drawing all the missing rows when the strategy has few values
+    batch = STALE_DRAWS
+    # A unique pool draws POOL_ATTEMPTS values per row at most
+    attempts = POOL_ATTEMPTS * rows if plan.unique else POOL_ATTEMPTS
+    while len(pool) < target and attempts > 0:
         if plan.unique:
-            values = [draw(plan.pool) for _ in range(rows - len(pool))]
+            values = [draw(plan.pool) for _ in range(min(batch, rows - len(pool), attempts))]
+            attempts -= len(values)
         else:
             values = draw(st.lists(plan.pool, min_size=1, max_size=MAX_POOL_SIZE))
-        drawn = len(pool)
-        pool = np.concatenate([pool, _accepted_pool(plan, backend, values)])
+            attempts -= 1
+        accepted = _accepted_pool(plan, backend, values)
+        pool = np.concatenate([pool, accepted])
+        seen.update((repr(v), v) for v in values)
         if plan.unique:
             _, first = np.unique(pool, return_index=True)
             pool = pool[np.sort(first)]
-        seen.update((repr(v), v) for v in values)
-        if plan.unique and len(pool) == drawn > 0:
-            # No new values: the strategy has run out of distinct ones
-            break
+            if len(accepted) < len(values):
+                batch *= 2
+            # Rejected values say nothing about the strategy running out: a validator may
+            # accept few of its values
+            for value in accepted.tolist():
+                stale = stale + 1 if value in known else 0
+                known.add(value)
+            if stale >= max(STALE_DRAWS, len(pool)):
+                # No new values: the strategy has run out of distinct ones
+                break
     if len(pool) >= target or (plan.unique and len(pool)):
         if len(pool):
             proven.add(plan.name)
@@ -219,8 +240,6 @@ def _accepted_pool(plan: ColumnPlan, backend: Backend, values: list[Any]) -> np.
             unit = unit // plan.step * plan.step
         if within(plan, unit) and (plan.choices is None or unit in plan.choices):
             converted.append(unit)
-    if plan.unique:
-        converted = list(dict.fromkeys(converted))
     pool = to_array(plan, converted)
     if plan.checks and len(pool):
         rejected, _ = _REJECTS[backend](plan, pool)
