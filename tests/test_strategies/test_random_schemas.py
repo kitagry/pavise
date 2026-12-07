@@ -46,7 +46,8 @@ def column_types(draw: st.DrawFn) -> Any:
             validators.append(validator)
             if draw(st.booleans()):
                 validators.append(Lt(high))
-        elif draw(st.booleans()):
+        # pandas 3 does not match dates in a date column: https://github.com/kitagry/pavise/issues/134
+        elif kind is not date and draw(st.booleans()):
             validators.append(In([low, high]))
     if draw(st.booleans()):
         validators.append(Unique())
