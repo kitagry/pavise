@@ -5,7 +5,7 @@ import numbers
 import operator
 from collections import Counter
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 try:
@@ -351,7 +351,7 @@ def _epoch_nanos(value: Any, aware: bool) -> int | None:
     if isinstance(value, datetime):
         if (value.tzinfo is not None) != aware:
             return None
-        epoch = _EPOCH.replace(tzinfo=timezone.utc) if aware else _EPOCH
+        epoch = _EPOCH.replace(tzinfo=UTC) if aware else _EPOCH
         micros = (value - epoch) // timedelta(microseconds=1)
         if not isinstance(micros, int):  # pandas NaT, a datetime that names no instant
             return None
