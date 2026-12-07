@@ -159,19 +159,35 @@ Validates that column values are within a set of allowed values.
 
 As with ``Range``, null values in ``Optional`` columns are not checked.
 
+Error message example:
+
+.. code-block:: text
+
+   ValidationError: Column 'status': contains values not in allowed values
+
+   Sample invalid values (showing first 3 of 3):
+     Row 1: 'invalid'
+     Row 3: 'bad'
+     Row 4: 'nope'
+
 On a datetime column (including a pandas ``date`` column, which is stored as
 ``datetime64``), a ``date`` among the allowed values matches midnight of that day, as a
 ``date`` bound does. Only dates and datetimes can match a datetime column: a string such as
 ``"2024-01-01"`` never does, and neither does a naive date or datetime on a column with a time
-zone. Both backends decide this the same way, whatever their version.
+zone. Both backends decide this the same way, whatever their version. pyarrow-backed pandas
+columns (such as ``timestamp[us][pyarrow]``) are an exception for now: pyarrow casts the
+allowed values to the column's type, so a string can match
+(`#144 <https://github.com/kitagry/pavise/issues/144>`_).
 
 .. code-block:: python
 
    from datetime import date
+   from typing import Annotated, Protocol
 
    import pandas as pd
 
    from pavise.pandas import DataFrame
+   from pavise.validators import In
 
    class Schema(Protocol):
        day: Annotated[date, In([date(2024, 1, 1), date(2024, 1, 2)])]
@@ -184,17 +200,6 @@ zone. Both backends decide this the same way, whatever their version.
    a string or a ``date`` matched a datetime64 column (with a ``FutureWarning``), and with
    pandas 3 neither did. The polars backend matched no ``date`` on a datetime column. To keep
    matching a string, pass the ``date`` or ``datetime`` it stands for instead.
-
-Error message example:
-
-.. code-block:: text
-
-   ValidationError: Column 'status': contains values not in allowed values
-
-   Sample invalid values (showing first 3 of 3):
-     Row 1: 'invalid'
-     Row 3: 'bad'
-     Row 4: 'nope'
 
 Regex
 ~~~~~

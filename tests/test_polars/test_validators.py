@@ -186,6 +186,8 @@ def test_in_validator_matches_a_date_with_midnight_on_a_datetime_column(
             lambda pd, np: [np.datetime64("NaT", "ns"), np.datetime64("2024-01")],
             id="datetime64-month",
         ),
+        # NaT names no instant, so it must not stop the other values from matching
+        pytest.param(lambda pd, np: [pd.NaT, pd.Timestamp(2024, 1, 1)], id="NaT"),
     ],
 )
 def test_in_validator_matches_pandas_and_numpy_datetimes_on_a_datetime_column(
@@ -199,6 +201,18 @@ def test_in_validator_matches_pandas_and_numpy_datetimes_on_a_datetime_column(
         v: Annotated[datetime, In(allowed)]
 
     df = pl.DataFrame({"v": pl.Series([datetime(2024, 1, 1)], dtype=pl.Datetime(unit))})
+    _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+def test_in_validator_matches_a_numpy_week_on_a_datetime_column(frame_type: str) -> None:
+    """numpy counts weeks from the epoch, a Thursday, as pandas reads them"""
+    np = pytest.importorskip("numpy")
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([np.datetime64("2023-12-28", "W")])]
+
+    df = pl.DataFrame({"v": [datetime(2023, 12, 28)]})
     _validate(frame_type, Schema, df)
 
 

@@ -301,6 +301,7 @@ def _find_regex(series: "pl.Series", validator: Regex, col_name: str) -> Violati
 _EPOCH = datetime(1970, 1, 1)
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _NANOS_PER_UNIT = {
+    "W": 7 * 86_400 * 10**9,
     "D": 86_400 * 10**9,
     "h": 3_600 * 10**9,
     "m": 60 * 10**9,
@@ -345,6 +346,8 @@ def _epoch_nanos(value: Any, aware: bool) -> int | None:
             return None
         epoch = _EPOCH.replace(tzinfo=timezone.utc) if aware else _EPOCH
         micros = (value - epoch) // timedelta(microseconds=1)
+        if not isinstance(micros, int):  # pandas NaT, a datetime that names no instant
+            return None
         # pandas Timestamps carry nanoseconds that datetime arithmetic drops
         return micros * 1000 + getattr(value, "nanosecond", 0)
     # Checked by name so that polars, which can run without numpy, need not import it

@@ -201,6 +201,46 @@ def test_in_validator_never_matches_naive_values_on_a_tz_aware_column(allowed: l
 
 
 @pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize(
+    ("unit", "allowed"),
+    [
+        pytest.param("s", datetime(2024, 1, 1, 0, 0, 0, 500), id="datetime-on-s"),
+        pytest.param("us", pd.Timestamp(2024, 1, 1, nanosecond=1), id="Timestamp-on-us"),
+    ],
+)
+def test_in_validator_never_matches_a_value_finer_than_the_column_unit(
+    unit: str, allowed: Any
+) -> None:
+    """isin would round the value to the column's unit; polars matches no such value either"""
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([allowed])]
+
+    df = pd.DataFrame({"v": pd.Series([datetime(2024, 1, 1)], dtype=f"datetime64[{unit}]")})
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](df)
+
+
+def _arrow_timestamps(tz: str | None = None) -> pd.Series:
+    pa = pytest.importorskip("pyarrow")
+    return pd.Series([datetime(2024, 1, 1)], dtype=pd.ArrowDtype(pa.timestamp("us", tz)))
+
+
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([_DAY], id="date"),
+        pytest.param([datetime(2024, 1, 1)], id="datetime"),
+    ],
+)
+def test_in_validator_matches_a_date_on_an_arrow_timestamp_column(allowed: list[Any]) -> None:
+    class Schema(Protocol):
+        v: Annotated[datetime, In(allowed)]
+
+    DataFrame[Schema](pd.DataFrame({"v": _arrow_timestamps()}))
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
 def test_in_validator_matches_aware_values_on_a_tz_aware_column() -> None:
     class Schema(Protocol):
         v: Annotated[datetime, In([datetime(2024, 1, 1, 9, tzinfo=timezone(timedelta(hours=9)))])]
