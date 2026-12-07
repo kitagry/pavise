@@ -232,10 +232,9 @@ DataFrame. They follow the same rules as :ref:`TypedDict and dataclass structs
 .. code-block:: python
 
    from dataclasses import dataclass
-   from typing import ClassVar, TypedDict
+   from typing import ClassVar, NotRequired, TypedDict
 
    import pandas as pd
-   from typing_extensions import NotRequired
 
    from pavise.pandas import DataFrame
 

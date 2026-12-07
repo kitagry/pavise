@@ -26,7 +26,7 @@ VALIDATORS = [
 
 @pytest.mark.parametrize("make", VALIDATORS)
 def test_equal_validators_have_equal_hashes(make: Any) -> None:
-    """Python 3.10 hashes Annotated metadata to deduplicate Annotated[T, v] | None"""
+    """Validators stay hashable for compatibility, so code may put them in sets"""
     assert hash(make()) == hash(make())
 
 

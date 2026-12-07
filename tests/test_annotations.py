@@ -7,7 +7,9 @@ from typing import (
     Generic,
     Literal,
     NamedTuple,
+    NotRequired,
     Protocol,
+    Required,
     TypedDict,
     TypeVar,
 )
@@ -15,7 +17,7 @@ from typing import (
 import future_annotations_schemas
 import pytest
 import typing_extensions
-from typing_extensions import NotRequired, ReadOnly, Required
+from typing_extensions import ReadOnly
 
 from pavise._annotations import (
     Field,
@@ -145,7 +147,7 @@ class Holder(Protocol):
 
 
 def test_parse_resolves_forward_reference_inside_list():
-    """Python 3.10's get_type_hints leaves strings inside list[...] unresolved"""
+    """A string inside list[...] passed directly is resolved in the owner's module"""
     field = parse_annotation(list["Address"], "history", owner=Holder)
     assert isinstance(field.node, ListOf)
     assert isinstance(field.node.element.node, StructOf)
@@ -380,7 +382,6 @@ class AddressModel(PydanticBaseModel):
     city: str
 
 
-# typing.TypedDict cannot be generic on Python 3.10
 class Box(typing_extensions.TypedDict, Generic[T]):
     value: T
 

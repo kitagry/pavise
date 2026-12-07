@@ -1,11 +1,11 @@
 """TypedDicts and dataclasses as the schema of a whole DataFrame."""
 
 from dataclasses import InitVar, dataclass
-from typing import Annotated, Any, ClassVar, Literal, Protocol
+from typing import Annotated, Any, ClassVar, Literal, NotRequired, Protocol, Required
 
 import future_annotations_schemas
 import pytest
-from typing_extensions import NotRequired, Required, TypedDict
+from typing_extensions import TypedDict
 
 pytest.importorskip("pandas")
 

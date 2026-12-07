@@ -12,8 +12,8 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, TypeAlias
 
-# Validators are hashable because Python 3.10 hashes Annotated metadata when deduplicating
-# the members of a union such as Annotated[int, Range(0, 10)] | None.
+# Validators stay hashable for compatibility: code may already put them in sets or dict keys,
+# as Python 3.10 did when deduplicating a union such as Annotated[int, Range(0, 10)] | None.
 
 # Every bound type the backends can order a numeric or temporal column against
 Bound: TypeAlias = float | Decimal | date | datetime | time | timedelta

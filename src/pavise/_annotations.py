@@ -213,11 +213,10 @@ def _is_class_variable(hint: Any) -> bool:
 
 def _dataclass_columns(schema: type) -> dict[str, tuple[Any, bool]]:
     # fields() leaves out ClassVar and InitVar. get_type_hints resolves string types in the
-    # module of the class that declares each field, but fails on a string InitVar on
-    # Python 3.10 and on names local to a function, so those are resolved like other
-    # forward references. They are resolved here rather than when parsed, because a
-    # DataFrame's columns are read as types, and NotRequiredColumn must be seen to let a
-    # column be missing.
+    # module of the class that declares each field, but fails on names local to a function,
+    # so those are resolved like other forward references. They are resolved here rather
+    # than when parsed, because a DataFrame's columns are read as types, and
+    # NotRequiredColumn must be seen to let a column be missing.
     try:
         hints = get_type_hints(schema, include_extras=True)
     except (NameError, TypeError):
@@ -246,7 +245,7 @@ def _typeddict_columns(schema: type) -> dict[str, tuple[Any, bool]]:
             )
         if not_required is None:
             # __optional_keys__ misses NotRequired written as a string (from __future__ import
-            # annotations, or typing.TypedDict on Python 3.10), but always reflects total=False
+            # annotations), but always reflects total=False
             not_required = name in schema.__optional_keys__
         columns[name] = (hint, not_required)
     return columns
@@ -468,7 +467,8 @@ def _parse(
     if isinstance(base_type, ForwardRef):
         base_type = base_type.__forward_arg__
     if isinstance(base_type, str):
-        # Python 3.10's get_type_hints leaves strings inside list[...] or Optional[...] as is
+        # A string reaches here when the annotation was not resolved by get_type_hints, such as
+        # list["Address"] passed directly or a name local to a function
         resolved = _resolve_forward_reference(base_type, column_name, owner)
         field = _parse(
             resolved, column_name, owner, allow_not_required=allow_not_required, seen=seen

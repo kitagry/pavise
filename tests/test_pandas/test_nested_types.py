@@ -1,9 +1,8 @@
 from dataclasses import dataclass
-from typing import Annotated, Any, ClassVar, Literal, NamedTuple, Protocol, TypedDict
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NotRequired, Protocol, TypedDict
 
 import pandas as pd
 import pytest
-from typing_extensions import NotRequired
 
 from pavise.exceptions import ValidationError
 from pavise.pandas import DataFrame
@@ -302,7 +301,7 @@ class ForwardRefHistorySchema(Protocol):
 
 
 def test_list_of_forward_referenced_struct() -> None:
-    """Python 3.10's get_type_hints leaves the string inside list[...] unresolved"""
+    """A struct referenced by a string inside list[...]"""
     df = arrow_frame("history", [[ADDRESS]], pa.list_(ADDRESS_TYPE))
     result = DataFrame[ForwardRefHistorySchema](df)
     assert isinstance(result, pd.DataFrame)

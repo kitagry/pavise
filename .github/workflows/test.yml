@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         backend: [all]
 
     steps:
@@ -36,7 +36,7 @@ jobs:
         tox -e py${PYTHON_VERSION}-${{ matrix.backend }}
 
   test-min-versions:
-    name: Test Python 3.10 - pandas 2.2.0 and polars 1.0.0 (lower bounds)
+    name: Test Python 3.11 - pandas 2.2.0 and polars 1.0.0 (lower bounds)
     runs-on: ubuntu-latest
 
     steps:
@@ -45,13 +45,14 @@ jobs:
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: "3.10"
+        python-version: "3.11"
 
     - name: Install uv
       uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
+    # pyarrow 26 needs NumPy 2 when imported but does not declare it, so it cannot sit beside numpy 1.23.2
     - name: Install dependencies
-      run: uv pip install --system -e ".[all,hypothesis]" "pandas==2.2.0" "polars==1.0.0" "pyarrow>=10.0.0" "hypothesis==6.70.0" "numpy==1.22.4" "pytest>=7.0.0"
+      run: uv pip install --system -e ".[all,hypothesis]" "pandas==2.2.0" "polars==1.0.0" "pyarrow>=10.0.0,<26" "hypothesis==6.70.0" "numpy==1.23.2" "pytest>=7.0.0"
 
     - name: Run tests
       run: pytest tests/ -v
