@@ -316,9 +316,9 @@ and pandas 2 gave it the values of an ``Int64`` column with nulls as floats. A f
 rejected nulls therefore made an ``Optional`` column fail with pandas; it no longer does.
 Nulls in a column that is not ``Optional`` still fail the null check. A column annotated
 with a dtype, such as ``pd.Int64Dtype`` or ``pl.Int64``, allows nulls on both backends, so
-its nulls are not given to the function either. The pandas index does not check nulls yet
-(`#135 <https://github.com/kitagry/pavise/issues/135>`_), so a ``Custom`` function on the
-index no longer catches them.
+its nulls are not given to the function either. The same goes for the pandas index: nulls in
+an index that is not ``Optional`` fail the null check, and a ``Custom`` function on an
+``Optional`` index is not given them.
 
 Combining Multiple Validators
 ------------------------------

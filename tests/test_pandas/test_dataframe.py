@@ -455,6 +455,94 @@ def test_dataframe_with_index_unique_validator_raises_on_duplicates():
         DataFrame[IndexWithNameAndValidatorSchema](df)
 
 
+class IndexFloatInRangeSchema(Protocol):
+    __index__: Annotated[float, Range(0, 1)]
+    value: float
+
+
+class IndexStrSchema(Protocol):
+    __index__: str
+    value: float
+
+
+class IndexDatetimeSchema(Protocol):
+    __index__: datetime
+    value: float
+
+
+class OptionalIndexFloatInRangeSchema(Protocol):
+    __index__: Annotated[float | None, Range(0, 1)]
+    value: float
+
+
+@pytest.mark.parametrize(
+    "schema, index",
+    [
+        (IndexFloatInRangeSchema, pd.Index([0.5, float("nan")])),
+        (IndexStrSchema, pd.Index(["a", None])),
+        (IndexIntSchema, pd.Index([1, None], dtype="Int64")),
+        (IndexDatetimeSchema, pd.DatetimeIndex(["2024-01-01", None])),
+    ],
+)
+def test_non_optional_index_raises_on_nulls(schema: type, index: pd.Index):
+    df = pd.DataFrame({"value": [1.0, 2.0]}, index=index)
+    with pytest.raises(ValidationError, match=r"^Index is non-optional but contains null values$"):
+        DataFrame[schema](df)
+
+
+def test_optional_index_allows_nulls():
+    df = pd.DataFrame({"value": [1.0, 2.0]}, index=pd.Index([0.5, float("nan")]))
+    pd.testing.assert_frame_equal(DataFrame[OptionalIndexFloatInRangeSchema](df), df)
+
+
+def test_single_index_type_on_multiindex_raises_validation_error():
+    df = pd.DataFrame(
+        {"value": [1.0, 2.0]}, index=pd.MultiIndex.from_arrays([["a", "b"], [0.5, 1.0]])
+    )
+    with pytest.raises(ValidationError, match=r"^Index expected float, got object$"):
+        DataFrame[IndexFloatInRangeSchema](df)
+
+
+def test_non_optional_multiindex_raises_on_nulls_naming_the_level_number():
+    df = pd.DataFrame(
+        {"value": [1.0, 2.0]}, index=pd.MultiIndex.from_arrays([["a", "b"], [0.5, float("nan")]])
+    )
+
+    class Schema(Protocol):
+        __index__: tuple[str, float]
+        value: float
+
+    with pytest.raises(
+        ValidationError, match=r"^Index level 1 is non-optional but contains null values$"
+    ):
+        DataFrame[Schema](df)
+
+
+def test_non_optional_multiindex_raises_on_nulls_naming_the_level_name():
+    df = pd.DataFrame(
+        {"value": [1.0, 2.0]},
+        index=pd.MultiIndex.from_arrays([["a", None], [0, 1]], names=["region", "user_id"]),
+    )
+    with pytest.raises(
+        ValidationError,
+        match=r"^Index level 0 \('region'\) is non-optional but contains null values$",
+    ):
+        DataFrame[MultiIndexWithNamesSchema](df)
+
+
+def test_optional_multiindex_allows_nulls_in_every_level():
+    df = pd.DataFrame(
+        {"value": [1.0, 2.0]},
+        index=pd.MultiIndex.from_arrays([["a", None], [float("nan"), 1.0]]),
+    )
+
+    class Schema(Protocol):
+        __index__: tuple[str, float] | None
+        value: float
+
+    pd.testing.assert_frame_equal(DataFrame[Schema](df), df)
+
+
 def test_dataframe_ignores_extra_columns_by_default():
     """DataFrame[Schema](df) ignores extra columns by default (strict=False)"""
     df = pd.DataFrame({"a": [1, 2, 3], "extra": ["x", "y", "z"]})
