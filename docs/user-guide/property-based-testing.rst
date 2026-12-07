@@ -57,6 +57,8 @@ functions as is. The values follow the schema:
 - ``Regex`` strings match the pattern (see `Values from a Strategy`_)
 - ``Custom`` functions accept every value: rows they reject are generated again
 - ``Unique`` columns have no duplicates
+- ``NotRequiredColumn`` columns are sometimes left out
+- DataFrame-level constraints hold (see `Constraints across Columns`_)
 
 Values are not only typical ones. Bounds, zero, empty and longest strings, infinities and
 non-ASCII characters show up too, since they are where bugs tend to hide.
@@ -154,6 +156,47 @@ suppress it in the test's ``settings`` if so.
 
    dataframes(ProductSchema, max_rows=1_000)  # DataFrames of at most 100 rows
 
+Constraints across Columns
+--------------------------
+
+Unique keys (``UniqueKeys`` and ``@unique``) and DataFrame checks (``Checked`` and
+``@dataframe_check``) are met by generating the rows that break them again:
+
+.. code-block:: python
+
+   from pavise.checks import Key, UniqueKeys, dataframe_check
+
+
+   @dataframe_check(lambda df: df["start"] + df["hours"] <= 24, name="ends_by_midnight")
+   class BookingSchema(UniqueKeys[Key[Literal["room", "start"]]], Protocol):
+       room: Annotated[int, Range(1, 20)]
+       start: Annotated[int, Range(0, 23)]
+       hours: Annotated[int, Range(1, 4)]
+
+
+   dataframes(BookingSchema)  # DataFrames of at most 480 rows: 20 rooms by 24 hours
+
+- A row whose key repeats an earlier row's gets new values in its key columns. Nulls count as
+  equal, as when pavise validates. A key holds as many rows as it has distinct combinations, so
+  ``max_rows`` is lowered to that number, and a ``min_rows`` above it is rejected. A key of
+  one column works as ``Unique()`` on that column. Two keys sharing a column, such as
+  ``Key[Literal["a", "b"]] | Key[Literal["b", "c"]]``, may fail to fill nearly all of the
+  second key's combinations.
+- A check returning a boolean Series (or, with polars, an expression) gets new values for every
+  column of the rows it rejects, except ``Unique`` columns and the columns of a key with no
+  more than 65,536 combinations, which would then repeat values.
+  A check that only looks at each row on its own still lets fewer rows keep the first rows of
+  a larger DataFrame.
+- A check returning one bool cannot tell which rows to change, so the whole DataFrame is
+  generated again from another seed, 10 times at most.
+
+When rows still break a key or a check after 200 attempts, or a check returning one bool
+rejects 10 DataFrames in a row, ``InvalidArgument`` names the key or the check. A check that
+random values rarely meet gets there: ``df["a"] == df["b"]`` for two ``int`` columns needs two
+random integers to be equal. So does a check that depends on the columns it cannot change.
+``overrides`` with values that meet it, or columns whose bounds already make most rows pass,
+help there.
+
 Speed and Shrinking
 -------------------
 
@@ -162,8 +205,9 @@ The columns are generated in bulk with numpy, rather than value by value as in
 Apple M3 Pro, validation included.
 
 hypothesis only chooses the number of rows, a random seed and, for each column, the share of
-nulls and whether to mix in edge values. When a test fails, hypothesis shrinks the failing
-DataFrame to fewer rows, no nulls and no edge values. Fewer rows keep the first rows of a larger
+nulls, whether to mix in edge values and, for a ``NotRequiredColumn``, whether to leave it
+out. When a test fails, hypothesis shrinks the failing DataFrame to fewer rows, no nulls, no
+edge values and every column present. Fewer rows keep the first rows of a larger
 DataFrame, so a failure caused by row 4 shrinks to a DataFrame of 5 rows. The values in those
 rows are not simplified, though.
 
@@ -176,8 +220,7 @@ Limitations
 Some schemas cannot be generated yet. ``dataframes`` raises
 ``hypothesis.errors.InvalidArgument`` for them when it is called, before any test runs:
 
-- ``NotRequiredColumn`` columns and the pandas index (``__index__``)
-- DataFrame-level checks: ``UniqueKeys``, ``Checked`` and ``@dataframe_check``
+- the pandas index (``__index__``)
 - list and struct columns, unions such as ``int | str``, ``Any``, and pandas or polars dtypes
   written as the column type
 - validators that leave no value, such as ``Annotated[int, Range(5, 1)]``

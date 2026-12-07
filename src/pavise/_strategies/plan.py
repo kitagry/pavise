@@ -14,7 +14,7 @@ import numbers
 import re
 import struct
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, get_args, get_origin
@@ -23,7 +23,7 @@ from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._annotations import SchemaColumn, dataframe_columns
-from pavise.checks import UniqueCheck, get_dataframe_checks
+from pavise.checks import DataFrameCheck, get_dataframe_checks
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 Kind = Literal["int", "float", "str", "bool", "datetime", "date", "timedelta"]
@@ -76,7 +76,8 @@ class ColumnPlan:
     ``capacity`` is how many distinct non-null values the column can hold.
     ``checks`` are validators only the backend can apply to a value (Custom and Regex), and
     ``pool``, when set, is the hypothesis strategy that values are drawn from instead of being
-    generated with numpy: an override, or the column's Regex.
+    generated with numpy: an override, or the column's Regex. ``missing_ok`` columns
+    (``NotRequiredColumn``) may be left out of the DataFrame.
     """
 
     name: str
@@ -92,6 +93,46 @@ class ColumnPlan:
     validators: tuple[Any, ...] = ()
     checks: tuple[Any, ...] = ()
     pool: st.SearchStrategy[Any] | None = None
+    missing_ok: bool = False
+
+
+@dataclass(frozen=True)
+class FramePlan:
+    """How to generate a DataFrame: its columns, and the constraints across them.
+
+    ``keys`` are the unique keys of more than one column, without those holding a ``Unique``
+    column, which are unique already; a key of one column makes that column unique instead.
+    ``checks`` are the DataFrame checks.
+    """
+
+    columns: tuple[ColumnPlan, ...]
+    keys: tuple[tuple[str, ...], ...] = ()
+    checks: tuple[DataFrameCheck, ...] = ()
+
+    def plan(self, name: str) -> ColumnPlan:
+        return next(plan for plan in self.columns if plan.name == name)
+
+
+def plan_frame(
+    schema: type, overrides: Mapping[str, st.SearchStrategy[Any]] | None = None
+) -> FramePlan:
+    """Plan ``schema``, rejecting what cannot be generated."""
+    plans = plan_columns(schema, overrides)
+    keys: list[tuple[str, ...]] = []
+    checks: list[DataFrameCheck] = []
+    for check in get_dataframe_checks(schema):
+        if isinstance(check, DataFrameCheck):
+            checks.append(check)
+        elif len(check.columns) == 1:
+            plans = [
+                replace(plan, unique=True) if plan.name == check.columns[0] else plan
+                for plan in plans
+            ]
+        else:
+            keys.append(check.columns)
+    unique = {plan.name for plan in plans if plan.unique}
+    keys = [key for key in dict.fromkeys(keys) if not unique & set(key)]
+    return FramePlan(tuple(plans), tuple(keys), tuple(checks))
 
 
 def plan_columns(
@@ -101,16 +142,6 @@ def plan_columns(
 
     ``overrides`` maps column names to the strategies their values are drawn from.
     """
-    for check in get_dataframe_checks(schema):
-        if isinstance(check, UniqueCheck):
-            raise InvalidArgument(
-                f"UniqueKeys {list(check.columns)} cannot be generated yet; "
-                "generating DataFrame-level checks is not supported"
-            )
-        raise InvalidArgument(
-            f"dataframe check {check.name!r} cannot be generated yet; "
-            "generating DataFrame-level checks is not supported"
-        )
     columns = dataframe_columns(schema)
     overrides = dict(overrides or {})
     for name, strategy in overrides.items():
@@ -148,8 +179,6 @@ def _plan_column(
 ) -> ColumnPlan:
     if name == "__index__":
         raise _unsupported(name, "the index")
-    if column.missing_ok:
-        raise _unsupported(name, "NotRequiredColumn")
     base_type = column.base_type
     if column.nested:
         raise _unsupported(name, f"{_type_name(base_type)} columns")
@@ -227,7 +256,12 @@ def _plan_column(
             ) from None
         pool = st.from_regex(pattern, fullmatch=True)
     plan = ColumnPlan(name, kind, nullable, unique, low, high, min_len, max_len)
-    extra = {"validators": tuple(column.validators), "checks": tuple(checks), "pool": pool}
+    extra = {
+        "validators": tuple(column.validators),
+        "checks": tuple(checks),
+        "pool": pool,
+        "missing_ok": column.missing_ok,
+    }
     if literal is not None or allowed is not None:
         candidates = literal if literal is not None else allowed
         assert candidates is not None

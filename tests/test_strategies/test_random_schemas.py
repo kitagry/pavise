@@ -1,5 +1,6 @@
 """Every supported combination of type and validators generates DataFrames that validate."""
 
+import warnings
 from dataclasses import make_dataclass
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -11,6 +12,8 @@ from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._strategies.strategy import Backend, dataframes
+from pavise.checks import unique
+from pavise.types import NotRequiredColumn
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 ORDERED_VALUES: dict[type, st.SearchStrategy[Any]] = {
@@ -84,7 +87,14 @@ def column_types(draw: st.DrawFn, backend: Backend) -> Any:
 @given(data=st.data())
 def test_generated_dataframes_validate_for_random_schemas(backend: Backend, data: st.DataObject):
     types = data.draw(st.lists(column_types(backend), min_size=1, max_size=4))
+    types = [NotRequiredColumn[t] if data.draw(st.booleans()) else t for t in types]
     schema = make_dataclass("Schema", [(f"c{i}", t) for i, t in enumerate(types)])
+    if len(types) >= 2 and data.draw(st.booleans()):
+        names = [f"c{i}" for i in range(len(types))]
+        key = data.draw(st.lists(st.sampled_from(names), min_size=2, max_size=3, unique=True))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            schema = unique(*key)(schema)
 
     try:
         strategy = dataframes(schema, backend, max_rows=200)
