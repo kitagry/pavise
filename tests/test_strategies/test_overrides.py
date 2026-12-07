@@ -310,3 +310,21 @@ def test_a_unique_pooled_column_stops_drawing_once_its_strategy_runs_out_of_valu
         assert len(draws) <= 20
 
     draws_few()
+
+
+class UniqueNumberSchema(Protocol):
+    picked: Annotated[int, Unique()]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_unique_pooled_column_fills_min_rows_close_to_the_values_of_its_strategy(
+    backend: Backend,
+):
+    # Drawing 50 of 60 values brings repeated ones in a row by chance, long before the
+    # strategy runs out of values
+    strategy = dataframes(
+        UniqueNumberSchema, backend, overrides={"picked": st.integers(0, 59)}, min_rows=50
+    )
+
+    for df in draw_all(strategy):
+        assert len(df) >= 50
