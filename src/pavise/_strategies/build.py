@@ -4,6 +4,7 @@ each backend validates them."""
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -25,6 +26,12 @@ def describe(validator: Any) -> str:
 def _pandas_series(plan: ColumnPlan, values: np.ndarray, nulls: np.ndarray | None) -> Any:
     import pandas as pd
 
+    if plan.kind == "object":
+        return pd.Series(
+            _with_nulls(values, nulls),
+            name=plan.name,
+            dtype=object if plan.dtype is None else plan.dtype,
+        )
     if plan.kind in ("datetime", "date"):
         # pandas' default unit, which is also what pavise gives an empty date column
         values = values.astype("datetime64[ns]")
@@ -83,6 +90,15 @@ def reject_pandas(plan: ColumnPlan, values: np.ndarray) -> tuple[np.ndarray, str
 def _polars_series(plan: ColumnPlan, values: np.ndarray, nulls: np.ndarray | None) -> Any:
     import polars as pl
 
+    if plan.kind == "object":
+        data = _with_nulls(values, nulls)
+        if plan.dtype is not None:
+            return pl.Series(plan.name, data, dtype=plan.dtype)
+        try:
+            return pl.Series(plan.name, data)
+        except (TypeError, pl.exceptions.PolarsError):
+            # Values of several types, which only an object column holds
+            return pl.Series(plan.name, data, dtype=pl.Object)
     dtype = pl.String if plan.kind == "str" else None
     series = pl.Series(plan.name, values, dtype=dtype)
     if nulls is not None and nulls.any():
@@ -164,3 +180,58 @@ def rejected_rows_polars(df: Any, check: Any) -> np.ndarray | bool | None:
     if isinstance(result, pl.Series) and result.dtype == pl.Boolean and len(result) == len(df):
         return ~result.fill_null(True).to_numpy().astype(bool)
     return None
+
+
+def _with_nulls(values: np.ndarray, nulls: np.ndarray | None) -> list[Any]:
+    """The values of an "object" column as a list, with None in null rows."""
+    data = list(values)
+    if nulls is not None:
+        for i in np.flatnonzero(nulls):
+            data[i] = None
+    return data
+
+
+def accepted_as_is_pandas(plan: ColumnPlan, values: np.ndarray) -> np.ndarray:
+    """Which values of an "object" column pavise accepts in it."""
+    import pandas as pd
+
+    from pavise._pandas.validation import _check_column_type
+
+    schema, column = plan.source
+
+    def check(subset: np.ndarray) -> None:
+        df = pd.DataFrame({plan.name: _pandas_series(plan, subset, None)})
+        _check_column_type(df, plan.name, column, schema, False)
+
+    return _accepted_as_is(values, check)
+
+
+def accepted_as_is_polars(plan: ColumnPlan, values: np.ndarray) -> np.ndarray:
+    import polars as pl
+
+    from pavise._polars.validation import _check_column_type
+
+    schema, column = plan.source
+
+    def check(subset: np.ndarray) -> None:
+        df = pl.DataFrame([_polars_series(plan, subset, None)])
+        _check_column_type(df, plan.name, column, schema, False, frozenset())
+
+    return _accepted_as_is(values, check)
+
+
+def _accepted_as_is(values: np.ndarray, check: Callable[[np.ndarray], None]) -> np.ndarray:
+    """Check all values at once, and one by one only when some fail."""
+    if _passes(check, values):
+        return np.ones(len(values), dtype=bool)
+    return np.array([_passes(check, values[i : i + 1]) for i in range(len(values))], dtype=bool)
+
+
+def _passes(check: Callable[[np.ndarray], None], values: np.ndarray) -> bool:
+    try:
+        check(values)
+    # A value the column cannot hold fails while the column is built, with whatever pandas,
+    # polars or pyarrow raise for it, and one pavise rejects with ValidationError
+    except Exception:
+        return False
+    return True

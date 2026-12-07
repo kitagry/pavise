@@ -18,12 +18,20 @@ from hypothesis import reject
 from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
-from pavise._strategies.build import describe, reject_pandas, reject_polars
+from pavise._strategies.build import (
+    accepted_as_is_pandas,
+    accepted_as_is_polars,
+    describe,
+    reject_pandas,
+    reject_polars,
+)
 from pavise._strategies.frame import MAX_POOL_SIZE, ColumnSettings, build_frame, key_capacity
 from pavise._strategies.generate import (
     ENUMERATE_LIMIT,
     Reject,
     all_values,
+    content_key,
+    distinct,
     to_array,
     to_units,
 )
@@ -45,6 +53,7 @@ NULL_RATES = (0.0, 0.1, 0.5, 1.0)
 SOME_NULL_RATES = tuple(rate for rate in NULL_RATES if 0 < rate < 1)
 BACKENDS = ("pandas", "polars")
 _REJECTS: dict[str, Reject] = {"pandas": reject_pandas, "polars": reject_polars}
+_ACCEPT_AS_IS = {"pandas": accepted_as_is_pandas, "polars": accepted_as_is_polars}
 # hypothesis draws a few hundred values per example at most, and slowly near that
 UNIQUE_POOL_LIMIT = 100
 # Pools drawn again within one example before giving up on it
@@ -195,15 +204,16 @@ def _draw_pool(
         pool = np.concatenate([pool, accepted])
         seen.update((repr(v), v) for v in values)
         if plan.unique:
-            _, first = np.unique(pool, return_index=True)
-            pool = pool[np.sort(first)]
+            pool = distinct(pool)
             if len(accepted) < len(values):
                 batch *= 2
             # Rejected values say nothing about the strategy running out: a validator may
             # accept few of its values
             for value in accepted.tolist():
-                stale = stale + 1 if value in known else 0
-                known.add(value)
+                # By content, as override values can be lists or dicts, which do not hash
+                key = content_key(value)
+                stale = stale + 1 if key in known else 0
+                known.add(key)
             if stale >= max(STALE_DRAWS, len(pool)):
                 # No new values: the strategy has run out of distinct ones
                 break
@@ -216,14 +226,29 @@ def _draw_pool(
     samples = list(seen)[:3]
     source = "its override" if overridden else "the strategy for its Regex"
     validators = ", ".join(describe(v) for v in plan.validators)
+    if plan.kind == "object":
+        # Values are also rejected for not fitting the column's type
+        rejecter = (
+            f"pavise's check of the column ({validators})"
+            if validators
+            else "pavise's check of the column's type"
+        )
+    else:
+        rejecter = validators
     raise InvalidArgument(
         f"column {plan.name!r}: the values drawn from {source}, such as "
-        f"{', '.join(samples)}, are all rejected by {validators}; pass "
+        f"{', '.join(samples)}, are all rejected by {rejecter}; pass "
         f"overrides={{{plan.name!r}: ...}} with a hypothesis strategy for values it accepts"
     )
 
 
 def _accepted_pool(plan: ColumnPlan, backend: Backend, values: list[Any]) -> np.ndarray:
+    if plan.kind == "object":
+        # Kept as they are, but for dataclasses, which a struct column holds as dicts
+        pool = to_array(plan, [_as_data(v) for v in values])
+        if plan.unique:
+            pool = distinct(pool)
+        return pool[_ACCEPT_AS_IS[backend](plan, pool)] if len(pool) else pool
     converted = []
     for value in values:
         if plan.time_zone is not None and isinstance(value, datetime) and value.tzinfo is not None:
@@ -245,6 +270,17 @@ def _accepted_pool(plan: ColumnPlan, backend: Backend, values: list[Any]) -> np.
         rejected, _ = _REJECTS[backend](plan, pool)
         pool = pool[~rejected]
     return pool
+
+
+def _as_data(value: Any) -> Any:
+    """``value`` with dataclasses as dicts, also within lists and dicts."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    if isinstance(value, list):
+        return [_as_data(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _as_data(v) for k, v in value.items()}
+    return value
 
 
 def _settle(frame: FramePlan, backend: Backend) -> FramePlan:

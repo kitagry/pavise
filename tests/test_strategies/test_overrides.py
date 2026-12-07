@@ -170,9 +170,9 @@ class TagsSchema(Protocol):
     tags: list[str]
 
 
-def test_an_override_cannot_stand_in_for_an_unsupported_type():
+def test_a_type_the_generator_does_not_make_points_at_overrides():
     with pytest.raises(InvalidArgument, match=r"'tags'.*list\[str\].*overrides"):
-        dataframes(TagsSchema, "pandas", overrides={"tags": st.lists(st.text())})
+        dataframes(TagsSchema, "pandas")
 
 
 class CodeSchema(Protocol):
