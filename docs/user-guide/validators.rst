@@ -187,7 +187,8 @@ pandas stores the column: ``datetime64``, ``date32[pyarrow]`` or an object colum
 
    Known exception: pandas stores a ``date`` column as ``datetime64``, which pavise also
    accepts when its values are not at midnight. On such a column a datetime at another time
-   still matches the values at that same time, as on a datetime column.
+   still matches the values at that same time, as on a datetime column
+   (`#167 <https://github.com/kitagry/pavise/issues/167>`_).
 
 .. code-block:: python
 
