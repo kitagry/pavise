@@ -1,7 +1,7 @@
 """Schemas the generator cannot satisfy are rejected when the strategy is created."""
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 import pytest
@@ -72,7 +72,7 @@ class DateBoundOnIntSchema(Protocol):
 
 
 class AwareBoundSchema(Protocol):
-    value: Annotated[datetime, Ge(datetime(2020, 1, 1, tzinfo=timezone.utc))]
+    value: Annotated[datetime, Ge(datetime(2020, 1, 1, tzinfo=UTC))]
 
 
 class MixedLiteralSchema(Protocol):

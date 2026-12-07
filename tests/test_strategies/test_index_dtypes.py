@@ -2,7 +2,7 @@
 
 import warnings
 from dataclasses import make_dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, Protocol
 
 import pandas as pd
@@ -493,7 +493,7 @@ def tokyo_schema() -> type:
 
 
 def test_overrides_of_a_time_zone_column_take_aware_datetimes():
-    utc = st.just(timezone.utc)
+    utc = st.just(UTC)
     strategy = dataframes(
         tokyo_schema(),
         "pandas",
@@ -503,4 +503,4 @@ def test_overrides_of_a_time_zone_column_take_aware_datetimes():
 
     df = first_example(strategy)
 
-    assert all(datetime(2020, 1, 1, tzinfo=timezone.utc) <= v for v in values(df["at"]))
+    assert all(datetime(2020, 1, 1, tzinfo=UTC) <= v for v in values(df["at"]))
