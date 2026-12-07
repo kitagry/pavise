@@ -248,6 +248,122 @@ def test_in_validator_matches_aware_values_on_a_tz_aware_column() -> None:
     DataFrame[Schema](pd.DataFrame({"v": pd.to_datetime(["2024-01-01"]).tz_localize("UTC")}))
 
 
+def _arrow_column(arrow_type: str, values: list[Any]) -> pd.DataFrame:
+    """A one-column frame of the values stored as the named pyarrow type."""
+    pa = pytest.importorskip("pyarrow")
+    types = {
+        "timestamp[s]": pa.timestamp("s"),
+        "timestamp[us]": pa.timestamp("us"),
+        "timestamp[us, tz=UTC]": pa.timestamp("us", "UTC"),
+        "date32": pa.date32(),
+        "date64": pa.date64(),
+    }
+    return pd.DataFrame({"v": pd.Series(values, dtype=pd.ArrowDtype(types[arrow_type]))})
+
+
+@pytest.mark.parametrize("arrow_type", ["timestamp[s]", "timestamp[us]"])
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([_DAY], id="date"),
+        pytest.param([datetime(2024, 1, 1)], id="datetime"),
+        pytest.param([pd.Timestamp(2024, 1, 1)], id="Timestamp"),
+        pytest.param([np.datetime64("2024-01-01T00:00")], id="datetime64"),
+        pytest.param([date(1, 1, 1), _DAY], id="far-date"),
+        pytest.param([None, _DAY], id="none"),
+    ],
+)
+def test_in_validator_matches_datetime_values_on_an_arrow_timestamp_column(
+    arrow_type: str, allowed: list[Any]
+) -> None:
+    class Schema(Protocol):
+        v: Annotated[datetime | None, In(allowed)]
+
+    DataFrame[Schema](_arrow_column(arrow_type, [datetime(2024, 1, 1), None]))
+
+
+@pytest.mark.parametrize(
+    ("arrow_type", "allowed"),
+    [
+        pytest.param("timestamp[us]", "2024-01-01", id="str"),
+        pytest.param("timestamp[us]", 1_704_067_200_000_000, id="int"),
+        pytest.param("timestamp[s]", datetime(2024, 1, 1, 0, 0, 0, 500), id="finer-datetime"),
+        pytest.param("timestamp[us]", pd.Timestamp(2024, 1, 1, nanosecond=1), id="finer-Timestamp"),
+        pytest.param("timestamp[us, tz=UTC]", _DAY, id="date-on-aware"),
+        pytest.param("timestamp[us, tz=UTC]", datetime(2024, 1, 1), id="naive-on-aware"),
+        pytest.param("timestamp[us, tz=UTC]", "2024-01-01", id="str-on-aware"),
+        pytest.param("timestamp[us]", datetime(2024, 1, 1, tzinfo=UTC), id="aware-on-naive"),
+    ],
+)
+def test_in_validator_never_matches_other_values_on_an_arrow_timestamp_column(
+    arrow_type: str, allowed: Any
+) -> None:
+    """As on a datetime64 column: pyarrow would cast these values or refuse to compare them"""
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([allowed])]
+
+    aware = "tz=" in arrow_type
+    day = datetime(2024, 1, 1, tzinfo=UTC if aware else None)
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](_arrow_column(arrow_type, [day]))
+
+
+def test_in_validator_matches_aware_values_on_an_aware_arrow_timestamp_column() -> None:
+    class Schema(Protocol):
+        v: Annotated[datetime, In([datetime(2024, 1, 1, 9, tzinfo=timezone(timedelta(hours=9)))])]
+
+    DataFrame[Schema](_arrow_column("timestamp[us, tz=UTC]", [datetime(2024, 1, 1, tzinfo=UTC)]))
+
+
+@pytest.mark.parametrize("arrow_type", ["date32", "date64"])
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([_DAY], id="date"),
+        # A datetime at midnight matches as on a datetime64 date column, until
+        # https://github.com/kitagry/pavise/issues/147 settles datetimes on date columns
+        pytest.param([datetime(2024, 1, 1)], id="midnight-datetime"),
+        pytest.param([pd.Timestamp(2024, 1, 1)], id="midnight-Timestamp"),
+        pytest.param([np.datetime64("2024-01-01")], id="datetime64"),
+        pytest.param([date(1, 1, 1), _DAY], id="far-date"),
+        # pandas holds it as a Timestamp, but no Python date can stand for it
+        pytest.param([np.datetime64("300000-01-01"), _DAY], id="datetime64-beyond-date"),
+        pytest.param([None, _DAY], id="none"),
+    ],
+)
+def test_in_validator_matches_date_values_on_an_arrow_date_column(
+    arrow_type: str, allowed: list[Any]
+) -> None:
+    class Schema(Protocol):
+        v: Annotated[date | None, In(allowed)]
+
+    DataFrame[Schema](_arrow_column(arrow_type, [_DAY, None]))
+
+
+@pytest.mark.parametrize("arrow_type", ["date32", "date64"])
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param("2024-01-01", id="str"),
+        pytest.param(19723, id="int"),
+        pytest.param(datetime(2024, 1, 1, 12), id="noon-datetime"),
+        pytest.param(np.datetime64("2024-01-01T12:00"), id="noon-datetime64"),
+        pytest.param(datetime(2024, 1, 1, tzinfo=UTC), id="aware-datetime"),
+    ],
+)
+def test_in_validator_never_matches_other_values_on_an_arrow_date_column(
+    arrow_type: str, allowed: Any
+) -> None:
+    """pyarrow would cast these to a date, dropping the time"""
+
+    class Schema(Protocol):
+        v: Annotated[date, In([allowed])]
+
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](_arrow_column(arrow_type, [_DAY]))
+
+
 def test_regex_validator_accepts_matching_values():
     """Regex validator accepts values that match the pattern"""
     df = pd.DataFrame({"email": ["user@example.com", "test@test.org", "admin@company.co.jp"]})

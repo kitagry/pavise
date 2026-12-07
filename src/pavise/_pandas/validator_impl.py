@@ -135,20 +135,28 @@ def _in_values_for(series: pd.Series, values: Iterable[Any]) -> Iterable[Any]:
     """
     The allowed values of In that can match a value of the series, as pavise reads them.
 
-    On a datetime64 column a date means midnight of that day, as a date bound does, and only
+    On a datetime column a date means midnight of that day, as a date bound does, and only
     dates and datetimes can match; a naive one matches no value of a tz-aware column. isin
-    decides this differently across pandas versions: pandas 2 casts other values such as
-    strings (with a FutureWarning) and pandas 3 never matches a date. It also rounds a value
-    finer than the column's unit to that unit.
+    decides this differently across pandas versions and storages: pandas 2 casts other values
+    such as strings (with a FutureWarning), pandas 3 never matches a date, and pyarrow casts
+    strings, integers on a timestamp column and datetimes on a date column, and refuses a naive
+    value or a string on a tz-aware column. isin also rounds a value finer than the column's
+    unit to that unit.
     """
-    # ArrowDtype columns cast the values with pyarrow alike in every pandas version; that they
-    # match strings is https://github.com/kitagry/pavise/issues/144
-    if not pd.api.types.is_datetime64_any_dtype(series.dtype) or isinstance(
-        series.dtype, pd.ArrowDtype
-    ):
+    if isinstance(series.dtype, pd.ArrowDtype):
+        if is_arrow_type(series, "is_date"):
+            return _date_in_values(values)
+        if is_arrow_type(series, "is_timestamp"):
+            arrow_type = series.dtype.pyarrow_dtype
+            return _timestamp_in_values(values, arrow_type.unit, arrow_type.tz is not None)
         return values
-    unit = series.dt.unit
-    aware = series.dt.tz is not None
+    if pd.api.types.is_datetime64_any_dtype(series.dtype):
+        return _timestamp_in_values(values, series.dt.unit, series.dt.tz is not None)
+    return values
+
+
+def _timestamp_in_values(values: Iterable[Any], unit: str, aware: bool) -> list[pd.Timestamp]:
+    """The allowed values that can equal a value of a datetime column of the unit."""
     timestamps = []
     for value in values:
         if not isinstance(value, (date, np.datetime64)):
@@ -163,6 +171,35 @@ def _in_values_for(series: pd.Series, values: Iterable[Any]) -> Iterable[Any]:
         except (ValueError, OverflowError):
             continue
     return timestamps
+
+
+def _date_in_values(values: Iterable[Any]) -> list[date]:
+    """
+    The allowed values that can equal a value of a pyarrow date column, as dates.
+
+    pyarrow would cast a datetime to its date, dropping the time. A naive datetime at midnight
+    matches its date, as it does on a datetime64 column storing dates, and other datetimes
+    never match. Whether a datetime should match a date column at all is
+    https://github.com/kitagry/pavise/issues/147
+    """
+    dates = []
+    for value in values:
+        if isinstance(value, (datetime, np.datetime64)):
+            try:
+                timestamp = pd.Timestamp(value)
+            except (ValueError, OverflowError):
+                continue
+            if not isinstance(timestamp, pd.Timestamp) or timestamp.tzinfo is not None:
+                continue  # NaT, or an aware datetime, which names an instant rather than a day
+            if timestamp != timestamp.normalize():
+                continue
+            try:
+                dates.append(timestamp.date())
+            except NotImplementedError:
+                continue  # a datetime64 beyond the years a Python date can hold
+        elif isinstance(value, date):
+            dates.append(value)
+    return dates
 
 
 def _str_len(series: pd.Series, str_len: Callable[[], pd.Series] | None) -> pd.Series:
