@@ -43,9 +43,13 @@ _REJECTS: dict[str, Reject] = {"pandas": reject_pandas, "polars": reject_polars}
 # hypothesis draws a few hundred values per example at most, and slowly near that
 UNIQUE_POOL_LIMIT = 100
 MAX_POOL_SIZE = 32
-# Pools drawn again within one example before giving up on it, and examples whose pools are all
-# rejected before an override or Regex is reported as never giving an accepted value
+# Pools drawn again within one example before giving up on it
 POOL_ATTEMPTS = 10
+# Distinct values a strategy must have given in one example, all rejected and none ever accepted
+# before, for it to be reported as giving no accepted value. hypothesis starts with examples
+# drawing the simplest values over and over, such as "" from st.text(), and a validator rejecting
+# those says little about the strategy.
+DISTINCT_REJECTED = 20
 
 
 def dataframes(
@@ -79,9 +83,9 @@ def dataframes(
     capacity = _row_capacity(plans, backend, min_rows)
     if capacity < max_rows:
         max_rows = int(capacity)
-    # Examples in which each column's pool was rejected, as long as none was ever accepted, to
-    # tell a bad override from bad luck
-    unproven = {plan.name: 0 for plan in plans if plan.pool is not None}
+    # Columns whose pool has been accepted in some example: rejecting them later is bad luck, not
+    # a bad override or Regex
+    proven: set[str] = set()
 
     @st.composite
     def strategy(draw: st.DrawFn) -> Any:
@@ -94,7 +98,7 @@ def dataframes(
         pools = [
             None
             if plan.pool is None
-            else _draw_pool(draw, plan, backend, rows, plan.name in overridden, unproven)
+            else _draw_pool(draw, plan, backend, rows, plan.name in overridden, proven)
             for plan in plans
         ]
         # A unique column holds as many rows as its pool has distinct values
@@ -119,7 +123,7 @@ def _draw_pool(
     backend: Backend,
     rows: int,
     overridden: bool,
-    unproven: dict[str, int],
+    proven: set[str],
 ) -> np.ndarray:
     """Accepted values drawn from ``plan.pool``.
 
@@ -128,9 +132,9 @@ def _draw_pool(
     are left out.
     """
     assert plan.pool is not None
-    target = rows if plan.unique else 1
+    target = rows if plan.unique else min(rows, 1)
     pool = to_array(plan, [])
-    samples: list[Any] = []
+    seen: dict[str, Any] = {}
     for _ in range(POOL_ATTEMPTS):
         if len(pool) >= target:
             break
@@ -143,25 +147,22 @@ def _draw_pool(
         if plan.unique:
             _, first = np.unique(pool, return_index=True)
             pool = pool[np.sort(first)]
-        samples = list(dict.fromkeys([*samples, *values]))[:3]
-        if plan.unique and len(pool) and len(pool) - drawn < len(values) / 10:
-            # Few new values: the strategy is running out of distinct ones
+        seen.update((repr(v), v) for v in values)
+        if plan.unique and len(pool) == drawn > 0:
+            # No new values: the strategy has run out of distinct ones
             break
     if len(pool) >= target or (plan.unique and len(pool)):
-        unproven.pop(plan.name, None)
+        if len(pool):
+            proven.add(plan.name)
         return pool
-    if len(pool) or plan.name not in unproven:
+    if plan.name in proven or len(seen) < DISTINCT_REJECTED:
         reject()
-    unproven[plan.name] += 1
-    if unproven[plan.name] < POOL_ATTEMPTS:
-        # hypothesis first tries the simplest example, which draws the simplest value every time,
-        # such as "" from st.text(): a validator rejecting it says little about the strategy
-        reject()
+    samples = list(seen)[:3]
     source = "its override" if overridden else "the strategy for its Regex"
     validators = ", ".join(describe(v) for v in plan.validators)
     raise InvalidArgument(
         f"column {plan.name!r}: the values drawn from {source}, such as "
-        f"{', '.join(map(repr, samples))}, are all rejected by {validators}; pass "
+        f"{', '.join(samples)}, are all rejected by {validators}; pass "
         f"overrides={{{plan.name!r}: ...}} with a hypothesis strategy for values it accepts"
     )
 

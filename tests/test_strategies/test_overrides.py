@@ -6,12 +6,12 @@ from typing import Annotated, Any, Protocol
 import pandas as pd
 import polars as pl
 import pytest
-from hypothesis import find, given, settings
+from hypothesis import HealthCheck, find, given, settings
 from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument, NoSuchExample
 
 from pavise._strategies.strategy import Backend, dataframes
-from pavise.validators import MaxLen, MinLen, Range, Regex, Unique
+from pavise.validators import Custom, MaxLen, MinLen, Range, Regex, Unique
 
 BACKENDS: list[Backend] = ["pandas", "polars"]
 QUICK = settings(max_examples=30, database=None, deadline=None)
@@ -96,10 +96,41 @@ def test_an_override_of_the_wrong_type_is_rejected_when_drawn(backend: Backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_an_override_whose_values_a_validator_always_rejects_names_both(backend: Backend):
-    strategy = dataframes(ContactSchema, backend, overrides={"age": st.integers(1000, 2000)})
+    strategy = dataframes(
+        ContactSchema, backend, overrides={"age": st.integers(1000, 2000)}, min_rows=1
+    )
 
     with pytest.raises(InvalidArgument, match=r"'age'.*override.*Range"):
         find(strategy, lambda df: True, settings=settings(database=None))
+
+
+class RareCodeSchema(Protocol):
+    code: Annotated[int, Custom(lambda v: v % 20 == 0, "must be a multiple of 20")]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_an_override_once_accepted_is_not_blamed_for_an_unlucky_example(backend: Backend):
+    # About 1 in 20 values pass, so some examples draw 20 distinct values that all fail
+    strategy = dataframes(
+        RareCodeSchema,
+        backend,
+        overrides={"code": st.integers(1, 10**6)},
+        # polars fails on Custom over an empty column: https://github.com/kitagry/pavise/issues/148
+        min_rows=1,
+    )
+
+    @settings(
+        max_examples=300,
+        database=None,
+        deadline=None,
+        derandomize=True,
+        suppress_health_check=[HealthCheck.filter_too_much, HealthCheck.too_slow],
+    )
+    @given(strategy)
+    def accepted(df: Any) -> None:
+        assert all(v % 20 == 0 for v in column(df, "code"))
+
+    accepted()
 
 
 @pytest.mark.parametrize(
@@ -160,12 +191,21 @@ class UniqueCodeSchema(Protocol):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_unique_pooled_columns_hold_100_rows_at_most(backend: Backend):
-    strategy = dataframes(UniqueCodeSchema, backend, max_rows=1_000)
-    quick = settings(database=None, max_examples=300)
+    full = dataframes(UniqueCodeSchema, backend, min_rows=100, max_rows=1_000)
 
-    assert len(find(strategy, lambda df: len(df) >= 100, settings=quick)) == 100
+    # 100 distinct values in every example make even the smallest one large
+    @settings(QUICK, suppress_health_check=[HealthCheck.large_base_example])
+    @given(full)
+    def has_100_rows(df: Any) -> None:
+        assert len(df) == 100
+
+    has_100_rows()
     with pytest.raises(NoSuchExample):
-        find(strategy, lambda df: len(df) > 100, settings=quick)
+        find(
+            dataframes(UniqueCodeSchema, backend, max_rows=1_000),
+            lambda df: len(df) > 100,
+            settings=QUICK,
+        )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

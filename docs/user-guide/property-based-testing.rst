@@ -122,8 +122,10 @@ hypothesis draws a pool of 1 to 32 values from the strategy for each DataFrame, 
 picks one of them. The pool shrinks along with the rest of the example, towards the simplest
 values of the strategy.
 
-- The column keeps its validators: values they reject are left out of the pool. When none of
-  the values drawn pass, an ``InvalidArgument`` names the column and its validators.
+- The column keeps its validators: values they reject are left out of the pool. When they
+  reject 20 distinct values drawn for one DataFrame and no value has passed before, an
+  ``InvalidArgument`` names the column and its validators. A strategy with fewer distinct values, all rejected,
+  ends in hypothesis' ``filter_too_much`` health check instead.
 - A value of the wrong type for the column, such as ``1.5`` for an ``int`` column, raises
   ``InvalidArgument`` when it is drawn.
 - ``Optional`` columns still get nulls, at the same rates as other columns.
@@ -137,7 +139,9 @@ A ``Unique`` column with values from a strategy draws a distinct value for each 
 hypothesis can do for a few hundred values at most. Such a column holds 100 rows at most:
 ``max_rows`` is lowered to 100, and a ``min_rows`` above it is rejected. A strategy with fewer
 distinct values than rows, such as ``st.sampled_from(["a", "b", "c"])``, gives a DataFrame of
-as many rows as the distinct values it gave.
+as many rows as the distinct values it gave. With a ``min_rows`` close to 100, even the simplest
+example draws many values, and hypothesis may fail its ``large_base_example`` health check;
+suppress it in the test's ``settings`` if so.
 
 .. code-block:: python
 
