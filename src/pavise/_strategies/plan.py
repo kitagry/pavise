@@ -24,6 +24,7 @@ from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
+from pavise._bounds import temporal_kind
 from pavise._strategies.dtypes import dtype_label, dtype_spec, is_dtype
 from pavise.checks import DataFrameCheck, get_dataframe_checks
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
@@ -545,6 +546,10 @@ def _convert_bound(
 ) -> float:
     """A bound in the column's unit, made inclusive."""
     if kind in ("int", "float"):
+        if temporal_kind(bound) is not None:
+            # numpy registers timedelta64 as an integer, but no instant or duration bounds a
+            # number: https://github.com/kitagry/pavise/issues/176
+            raise _bad_bound(name, kind, validator, bound)
         if isinstance(bound, numbers.Integral):
             # Such as numpy integers, kept exact rather than going through a float
             bound = int(bound)

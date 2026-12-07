@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Protocol
 
+import numpy as np
 import pytest
 from hypothesis.errors import InvalidArgument
 
@@ -12,6 +13,7 @@ from pavise.validators import (
     Ge,
     Gt,
     In,
+    Le,
     Lt,
     MaxLen,
     MinLen,
@@ -97,6 +99,16 @@ class NanBoundSchema(Protocol):
     value: Annotated[float, Ge(float("nan"))]
 
 
+# numpy registers timedelta64 as an integer; neither it nor datetime64 bounds a number column
+# (https://github.com/kitagry/pavise/issues/176); Bound does not name them
+class NumpyDurationOnFloatSchema(Protocol):
+    value: Annotated[float, Le(np.timedelta64(1, "s"))]  # pyright: ignore[reportArgumentType]
+
+
+class NumpyInstantOnIntSchema(Protocol):
+    value: Annotated[int, Ge(np.datetime64("2024-01-01"))]  # pyright: ignore[reportArgumentType]
+
+
 class NoneLiteralSchema(Protocol):
     value: Literal[None]
 
@@ -127,6 +139,8 @@ class UniqueBoolSchema(Protocol):
         (MixedLiteralSchema, r"'value'.*Literal"),
         (InfiniteIntBoundSchema, r"'value'.*no value"),
         (NanBoundSchema, r"'value'.*Ge bound nan"),
+        (NumpyDurationOnFloatSchema, r"'value'.*Le bound .*timedelta64.* cannot be compared"),
+        (NumpyInstantOnIntSchema, r"'value'.*Ge bound .*datetime64.* cannot be compared"),
         (NoneLiteralSchema, r"'value'.*without a non-None value"),
     ],
 )
