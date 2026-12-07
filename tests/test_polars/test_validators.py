@@ -141,11 +141,73 @@ def test_in_validator_with_mixed_allowed_values_checks_plain_column():
 _DAY = date(2024, 1, 1)
 
 
+def np_datetime64(value: str) -> Callable[[], Any]:
+    """A numpy datetime64, made in the test so that only that case skips without numpy"""
+
+    def make() -> Any:
+        np = pytest.importorskip("numpy")
+        return np.datetime64(value)
+
+    return make
+
+
+def _resolve(value: Any) -> Any:
+    return value() if callable(value) else value
+
+
 def _validate(frame_type: str, schema: type, df: pl.DataFrame) -> None:
     if frame_type == "DataFrame":
         DataFrame[schema](df)
     else:
         LazyFrame[schema](df.lazy()).collect()
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([_DAY], id="date"),
+        pytest.param([datetime(2024, 1, 1)], id="datetime"),
+        pytest.param([np_datetime64("2024-01-01")], id="datetime64"),
+        pytest.param([None, datetime(2024, 1, 1)], id="none-and-datetime"),
+        pytest.param([datetime(2024, 1, 1), "2024-01-02"], id="datetime-and-str"),
+    ],
+)
+def test_in_validator_matches_a_midnight_datetime_on_a_date_column(
+    frame_type: str, allowed: list[Any]
+) -> None:
+    """A naive datetime at midnight is the date of that day on a Date column, as with pandas"""
+
+    allowed = [_resolve(value) for value in allowed]
+
+    class Schema(Protocol):
+        v: Annotated[date | None, In(allowed)]
+
+    _validate(frame_type, Schema, pl.DataFrame({"v": [_DAY, None]}, schema={"v": pl.Date}))
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param(datetime(2024, 1, 1, 12), id="noon"),
+        pytest.param(datetime(2024, 1, 1, 0, 0, 0, 1), id="past-midnight"),
+        pytest.param(np_datetime64("2024-01-01T12:00"), id="datetime64-noon"),
+        pytest.param(datetime(2024, 1, 1, tzinfo=UTC), id="aware-midnight"),
+        pytest.param("2024-01-01", id="str"),
+        pytest.param(19723, id="int"),
+    ],
+)
+def test_in_validator_never_matches_other_values_on_a_date_column(
+    frame_type: str, allowed: Any
+) -> None:
+    allowed = _resolve(allowed)
+
+    class Schema(Protocol):
+        v: Annotated[date, In([allowed])]
+
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        _validate(frame_type, Schema, pl.DataFrame({"v": [_DAY]}))
 
 
 @pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])

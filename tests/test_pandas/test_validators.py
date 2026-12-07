@@ -364,6 +364,96 @@ def test_in_validator_never_matches_other_values_on_an_arrow_date_column(
         DataFrame[Schema](_arrow_column(arrow_type, [_DAY]))
 
 
+def _date_column(storage: str, values: list[Any]) -> pd.DataFrame:
+    if storage == "datetime64":
+        return pd.DataFrame({"v": pd.Series(values, dtype="datetime64[s]")})
+    if storage == "object":
+        return pd.DataFrame({"v": pd.Series(values, dtype=object)})
+    return _arrow_column(storage, values)
+
+
+_DATE_STORAGES = ["datetime64", "date32", "object"]
+
+
+@pytest.mark.parametrize("storage", _DATE_STORAGES)
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param(_DAY, id="date"),
+        pytest.param(datetime(2024, 1, 1), id="datetime"),
+        pytest.param(pd.Timestamp(2024, 1, 1), id="Timestamp"),
+        pytest.param(np.datetime64("2024-01-01"), id="datetime64"),
+    ],
+)
+def test_in_validator_matches_a_midnight_datetime_on_a_date_column(
+    storage: str, allowed: Any
+) -> None:
+    """A naive datetime at midnight is the date of that day on a date column, however stored"""
+
+    class Schema(Protocol):
+        v: Annotated[date | None, In([allowed])]
+
+    DataFrame[Schema](_date_column(storage, [_DAY, None]))
+
+
+@pytest.mark.parametrize("storage", _DATE_STORAGES)
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param(datetime(2024, 1, 1, 12), id="noon"),
+        pytest.param(pd.Timestamp(2024, 1, 1, nanosecond=1), id="Timestamp-past-midnight"),
+        pytest.param(np.datetime64("2024-01-01T12:00"), id="datetime64-noon"),
+        pytest.param(datetime(2024, 1, 1, tzinfo=UTC), id="aware-midnight"),
+        pytest.param("2024-01-01", id="str"),
+    ],
+)
+def test_in_validator_never_matches_other_datetimes_on_a_date_column(
+    storage: str, allowed: Any
+) -> None:
+    class Schema(Protocol):
+        v: Annotated[date, In([allowed])]
+
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](_date_column(storage, [_DAY]))
+
+
+def test_in_validator_keeps_matching_datetimes_on_an_object_column() -> None:
+    """The date added for a midnight datetime must not stop the datetime itself from matching"""
+
+    class Schema(Protocol):
+        v: Annotated[date, In([datetime(2024, 1, 1)])]
+
+    DataFrame[Schema](_date_column("object", [_DAY, datetime(2024, 1, 1)]))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(datetime(2024, 1, 1), id="datetime"),
+        pytest.param(pd.Timestamp(2024, 1, 1), id="Timestamp"),
+    ],
+)
+def test_in_validator_matches_a_date_on_midnight_datetimes_of_an_object_column(
+    value: Any,
+) -> None:
+    """A date means midnight of that day on datetime values, as on a datetime64 column"""
+
+    class Schema(Protocol):
+        v: Annotated[date, In([_DAY])]
+
+    DataFrame[Schema](_date_column("object", [_DAY, value]))
+
+
+def test_in_validator_never_matches_a_date_on_other_datetimes_of_an_object_column() -> None:
+    class Schema(Protocol):
+        v: Annotated[date, In([_DAY])]
+
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](_date_column("object", [datetime(2024, 1, 1, 12)]))
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](_date_column("object", [datetime(2024, 1, 1, tzinfo=UTC)]))
+
+
 def test_regex_validator_accepts_matching_values():
     """Regex validator accepts values that match the pattern"""
     df = pd.DataFrame({"email": ["user@example.com", "test@test.org", "admin@company.co.jp"]})

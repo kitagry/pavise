@@ -178,9 +178,16 @@ zone. Nor does a value finer than the column's time unit. Both backends decide t
 way, whatever their version, and so do pyarrow-backed pandas columns (such as
 ``timestamp[us][pyarrow]``).
 
-On a pyarrow-backed pandas date column (``date32[pyarrow]``), only dates match, and a naive
-datetime at midnight matches its date as on a ``datetime64`` column storing dates. A string
-or a datetime at another time never matches.
+On a date column, a ``date`` matches that day, and so does a naive datetime at midnight
+(``datetime``, ``pd.Timestamp`` or ``np.datetime64``). A datetime at any other time, a
+datetime with a time zone, and a string never match. This holds on both backends and however
+pandas stores the column: ``datetime64``, ``date32[pyarrow]`` or an object column of dates.
+
+.. note::
+
+   Known exception: pandas stores a ``date`` column as ``datetime64``, which pavise also
+   accepts when its values are not at midnight. On such a column a datetime at another time
+   still matches the values at that same time, as on a datetime column.
 
 .. code-block:: python
 
@@ -205,7 +212,8 @@ or a datetime at another time never matches.
    pyarrow-backed pandas columns cast the allowed values to the column's type, so a string
    matched, an integer matched a timestamp column, and a datetime matched a date column
    whatever its time. pyarrow raised ``ArrowTypeError`` for an integer on a date column and
-   for a naive value or a string on a column with a time zone. To keep matching a
+   for a naive value or a string on a column with a time zone. On an object column of dates
+   and on a polars ``Date`` column, no datetime matched, even at midnight. To keep matching a
    string, pass the ``date`` or ``datetime`` it stands for instead.
 
 Regex
