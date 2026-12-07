@@ -691,6 +691,14 @@ class AnyValueSchema(Protocol):
     v: Annotated[Any | None, Unique()]
 
 
+# polars < 1.2 stores an all-null struct as a null row, so it cannot express the inputs
+requires_struct_validity = pytest.mark.skipif(
+    pl.Series([{"a": None}], dtype=pl.Struct({"a": pl.Int64})).null_count() > 0,
+    reason="this polars cannot tell a null struct from an all-null one: both inputs become null",
+)
+
+
+@requires_struct_validity
 def test_unique_validator_tells_null_struct_from_all_null_struct():
     """An all-null struct is a non-null value, so it differs from a null struct"""
     struct = pl.Struct({"a": pl.Int64})
@@ -699,6 +707,7 @@ def test_unique_validator_tells_null_struct_from_all_null_struct():
     assert isinstance(result, pl.DataFrame)
 
 
+@requires_struct_validity
 def test_unique_validator_keeps_struct_null_judgement_consistent():
     """Other duplicates do not make a null and an all-null struct count as duplicates"""
     struct = pl.Struct({"a": pl.Int64})
@@ -708,6 +717,7 @@ def test_unique_validator_keeps_struct_null_judgement_consistent():
     assert [row for row, _ in exc_info.value.invalid_samples] == [2, 3]
 
 
+@requires_struct_validity
 def test_unique_validator_tells_null_from_all_null_in_nested_struct():
     """A null inner struct differs from an inner struct whose fields are all null"""
     struct = pl.Struct({"a": pl.Struct({"b": pl.Int64})})
