@@ -34,6 +34,7 @@ from pavise._strategies.generate import (
     generate_column,
     key_values,
     later_duplicates,
+    to_array,
 )
 from pavise._strategies.plan import ColumnPlan, FramePlan
 
@@ -154,9 +155,12 @@ def _build_once(
         if enumerated is not None:
             columns.update(zip(key, enumerated))
             enumerated_columns.update(key)
-            # A key over a pool has few combinations only because its pool is small: checks
-            # may still draw its rows again from the pool, as they did before it was enumerated
-            if all(settings[name].pool is None for name in key):
+            # A key over a pool has few combinations only because its pool is small, and one
+            # over a column of nulls may have few only because that column has one value:
+            # checks may still draw its rows again, as they did before it was enumerated
+            if all(settings[name].pool is None for name in key) and not _few_only_for_nulls(
+                frame, key, settings
+            ):
                 fixed += [name for name in key if name not in fixed]
 
     build = _BUILDERS[backend]
@@ -231,7 +235,12 @@ def _enumerate_key(
     """
     plans = [frame.plan(name) for name in key]
     pools = [settings[plan.name].pool for plan in plans]
-    for plan, pool in zip(plans, pools):
+    null_rates = [settings[plan.name].null_rate for plan in plans]
+    only_nulls = [_only_nulls(plan, settings[plan.name]) for plan in plans]
+    for plan, pool, only_null in zip(plans, pools, only_nulls):
+        if only_null:
+            # Checks are not run on nulls, and a column of nulls has one value whatever its kind
+            continue
         if plan.pool is not None:
             if pool is None:
                 return None
@@ -241,14 +250,42 @@ def _enumerate_key(
         # A key with no combination has no row to fill
         return None
     # A pooled column's values are its drawn pool, which its checks already accepted
-    null_rates = [settings[plan.name].null_rate for plan in plans]
     values = [
-        distinct(pool)
+        _null_placeholder(plan, pool)
+        if only_null
+        else distinct(pool)
         if pool is not None
-        # A column with only nulls needs one value of its dtype to put under them
-        else all_values(replace(plan, capacity=1) if plan.nullable and rate >= 1 else plan)
-        for plan, pool, rate in zip(plans, pools, null_rates)
+        else all_values(plan)
+        for plan, pool, only_null in zip(plans, pools, only_nulls)
     ]
     first = frame.columns.index(plans[0])
     rng = np.random.default_rng([seed, first, len(frame.columns)])
     return key_values(plans, values, null_rates, rows, rng)
+
+
+def _null_placeholder(plan: ColumnPlan, pool: np.ndarray | None) -> np.ndarray:
+    """One value of the column's dtype to put under the nulls of a column with only nulls."""
+    if pool is not None and len(pool):
+        return pool[:1]
+    if plan.kind == "str" and plan.choices is None:
+        return to_array(plan, [""])
+    if plan.kind == "object":
+        return to_array(plan, [None])
+    return all_values(replace(plan, capacity=1))
+
+
+def _only_nulls(plan: ColumnPlan, settings: ColumnSettings) -> bool:
+    return plan.nullable and settings.null_rate >= 1
+
+
+def _few_only_for_nulls(
+    frame: FramePlan, key: Sequence[str], settings: dict[str, ColumnSettings]
+) -> bool:
+    """Whether ``key`` has few combinations only because some of its columns have nulls only.
+
+    With values in those columns too, it would have too many to be enumerated.
+    """
+    with_values = {
+        name: replace(settings[name], null_rate=min(settings[name].null_rate, 0.5)) for name in key
+    }
+    return key_capacity(frame, key, with_values) > ENUMERATE_LIMIT

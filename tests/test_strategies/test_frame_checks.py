@@ -125,6 +125,79 @@ def test_unique_keys_over_many_values_count_nulls_as_equal(backend: Backend, see
     assert len(set(keys(df, ["user_id", "day"]))) == 2_000
 
 
+class CheckedNullKeySchema(UniqueKeys[Key[Literal["day", "slot"]]], Protocol):
+    day: Annotated[int | None, Custom(lambda v: v % 2 == 0, "odd")]
+    slot: Annotated[int, Range(0, 999)]
+
+
+class TextNullKeySchema(UniqueKeys[Key[Literal["note", "slot"]]], Protocol):
+    note: str | None
+    slot: Annotated[int, Range(0, 999)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("schema", [CheckedNullKeySchema, TextNullKeySchema])
+def test_unique_keys_with_a_column_of_only_nulls_fill_every_combination(
+    backend: Backend, schema: type
+):
+    # With nulls only, the key has the 1,000 combinations of the other column, whatever the
+    # checks or the strings of the null column
+    df = generate(schema, backend, rows=1_000, seed=0, null_rate=1.0)
+
+    assert len(set(keys(df, list(schema.__annotations__)))) == 1_000
+
+
+class LowSlot(Check):
+    def __call__(self, df: Any) -> Any:
+        if isinstance(df, pl.DataFrame):
+            return pl.col("slot") < 500
+        return df["slot"] < 500
+
+
+class CheckedNullKeyLowSlotSchema(CheckedNullKeySchema, Checked[LowSlot], Protocol):
+    pass
+
+
+class TextNullKeyLowSlotSchema(TextNullKeySchema, Checked[LowSlot], Protocol):
+    pass
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("schema", [CheckedNullKeyLowSlotSchema, TextNullKeyLowSlotSchema])
+def test_rows_a_check_rejects_are_generated_again_in_a_key_with_only_nulls(
+    backend: Backend, schema: type
+):
+    df = generate(schema, backend, rows=100, seed=0, null_rate=1.0)
+
+    assert all(slot < 500 for slot in column(df, "slot"))
+    assert len(set(column(df, "slot"))) == 100
+
+
+class PositiveAmount(Check):
+    def __call__(self, df: Any) -> Any:
+        if isinstance(df, pl.DataFrame):
+            return pl.col("amount") > 0
+        return df["amount"] > 0
+
+
+class FullNullKeySchema(UniqueKeys[Key[Literal["day", "slot"]]], Checked[PositiveAmount], Protocol):
+    day: Annotated[int | None, Range(0, 9)]
+    slot: Annotated[int, Range(0, 999)]
+    amount: int
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_full_key_few_with_values_too_stays_fixed_when_a_column_has_only_nulls(
+    backend: Backend,
+):
+    # The key has few combinations with values in day as well, so a check on another column
+    # leaves it as enumerated: drawing slot again at random would hardly fill every combination
+    df = generate(FullNullKeySchema, backend, rows=1_000, seed=0, null_rate=1.0)
+
+    assert len(set(column(df, "slot"))) == 1_000
+    assert all(amount > 0 for amount in column(df, "amount"))
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_fewer_rows_keep_the_leading_rows_with_unique_keys(backend: Backend):
     many = generate(EventKeySchema, backend, rows=500, seed=3)
