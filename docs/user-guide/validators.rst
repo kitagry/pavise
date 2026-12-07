@@ -174,10 +174,13 @@ On a datetime column (including a pandas ``date`` column, which is stored as
 ``datetime64``), a ``date`` among the allowed values matches midnight of that day, as a
 ``date`` bound does. Only dates and datetimes can match a datetime column: a string such as
 ``"2024-01-01"`` never does, and neither does a naive date or datetime on a column with a time
-zone. Both backends decide this the same way, whatever their version. pyarrow-backed pandas
-columns (such as ``timestamp[us][pyarrow]``) are an exception for now: pyarrow casts the
-allowed values to the column's type, so a string can match
-(`#144 <https://github.com/kitagry/pavise/issues/144>`_).
+zone. Nor does a value finer than the column's time unit. Both backends decide this the same
+way, whatever their version, and so do pyarrow-backed pandas columns (such as
+``timestamp[us][pyarrow]``).
+
+On a pyarrow-backed pandas date column (``date32[pyarrow]``), only dates match, and a naive
+datetime at midnight matches its date as on a ``datetime64`` column storing dates. A string
+or a datetime at another time never matches.
 
 .. code-block:: python
 
@@ -198,8 +201,12 @@ allowed values to the column's type, so a string can match
 
    In pavise 0.3.3 and earlier, the pandas backend left this to ``Series.isin``: with pandas 2
    a string or a ``date`` matched a datetime64 column (with a ``FutureWarning``), and with
-   pandas 3 neither did. The polars backend matched no ``date`` on a datetime column. To keep
-   matching a string, pass the ``date`` or ``datetime`` it stands for instead.
+   pandas 3 neither did. The polars backend matched no ``date`` on a datetime column.
+   pyarrow-backed pandas columns cast the allowed values to the column's type, so a string
+   matched, an integer matched a timestamp column, and a datetime matched a date column
+   whatever its time. pyarrow raised ``ArrowTypeError`` for an integer on a date column and
+   for a naive value or a string on a column with a time zone. To keep matching a
+   string, pass the ``date`` or ``datetime`` it stands for instead.
 
 Regex
 ~~~~~
