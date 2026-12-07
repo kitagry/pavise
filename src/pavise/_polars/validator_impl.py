@@ -223,7 +223,38 @@ def _bound_for(dtype: "pl.DataType", bound: Any) -> Any:
         # pandas stores date and datetime columns alike as datetime64 and so accepts a date
         # bound on a datetime column; read it as midnight here so both backends agree
         return datetime.combine(bound, time())
+    if dtype.is_float():
+        return _bound_in_float_precision(dtype, bound)
     return bound
+
+
+def _bound_in_float_precision(dtype: "pl.DataType", bound: Any) -> Any:
+    """
+    A real bound rounded to the precision of a float column, or the bound as it is.
+
+    polars rounds a bound to the column's precision itself, but takes an int as an integer
+    literal first, which it cannot do beyond the 64-bit integers (polars < 2 misreads one up
+    to 2**127 and every version raises from there on). Rounding first reads every bound as
+    the pandas backend does: https://github.com/kitagry/pavise/issues/169
+    """
+    from decimal import Decimal
+
+    # numpy registers timedelta64 and datetime64 as numbers, though no float compares with them
+    if not isinstance(bound, (numbers.Real, Decimal)) or getattr(
+        getattr(bound, "dtype", None), "kind", None
+    ) in ("m", "M"):
+        return bound
+    try:
+        value = float(bound)
+    except OverflowError:
+        # Such as integers beyond the double range; numbers.Real declares no comparison with an
+        # int, though every real number supports one
+        value = math.inf if bound > 0 else -math.inf  # pyright: ignore[reportOperatorIssue]
+    except ValueError as e:
+        # A signaling Decimal NaN, which compares with nothing
+        raise TypeError(f"{bound!r} cannot be compared with floats") from e
+    # polars' own cast rounds as it rounds a literal, to infinity beyond the column's range
+    return pl.Series([value], dtype=pl.Float64).cast(dtype).item()
 
 
 def _find_range(series: "pl.Series", validator: Range, col_name: str) -> Violation:

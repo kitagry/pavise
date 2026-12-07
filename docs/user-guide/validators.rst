@@ -111,9 +111,7 @@ whatever its type (``int``, ``float`` or ``Decimal``). On a single-precision col
 (``pd.Float32Dtype``, a ``float`` column stored as numpy ``float32``, ``pl.Float32``),
 ``Le(0.1)`` accepts ``0.1`` as stored in single precision (``0.10000000149...``), and
 ``Lt(0.1)`` rejects it. A bound beyond the column's range rounds to infinity. Both backends
-decide this the same way, whatever their version and however pandas stores the column, except
-that polars cannot yet take an ``int`` bound beyond the 64-bit integers on a float column
-(`#169 <https://github.com/kitagry/pavise/issues/169>`_).
+decide this the same way, whatever their version and however pandas stores the column.
 
 .. note::
 
@@ -121,7 +119,11 @@ that polars cannot yet take an ``int`` bound beyond the 64-bit integers on a flo
    Python, so it depended on the numpy version, the storage and the bound's type. For example,
    on numpy < 2 an ``int`` bound, or a ``float`` bound beyond ``3.4e38``, was compared with a
    single-precision column unrounded, and so was a ``Decimal`` bound with any float column
-   (`#163 <https://github.com/kitagry/pavise/issues/163>`_).
+   (`#163 <https://github.com/kitagry/pavise/issues/163>`_). The polars backend raised
+   ``InvalidOperationError`` for an ``int`` bound beyond the 128-bit integers on a float
+   column, reported one beyond the double range as a bound it cannot compare, and on
+   polars < 2 misread one beyond the 64-bit integers
+   (`#169 <https://github.com/kitagry/pavise/issues/169>`_).
 
 Error message example:
 
