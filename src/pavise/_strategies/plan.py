@@ -373,6 +373,7 @@ def _plan_column(
     if spec is not None and spec.choices is not None:
         literal = spec.choices
 
+    float32 = spec is not None and spec.float32
     low, high = _DEFAULT_RANGES.get(kind, (0, 0))
     if spec is not None and spec.low is not None and spec.high is not None:
         low, high = max(low, spec.low), min(high, spec.high)
@@ -399,7 +400,9 @@ def _plan_column(
                     f"{dtype_label(base_type)} column"
                 )
             for bound, is_low, strict in _bounds(validator):
-                converted = _convert_bound(name, kind, validator_name, bound, is_low, strict)
+                converted = _convert_bound(
+                    name, kind, validator_name, bound, is_low, strict, float32
+                )
                 low, high = (max(low, converted), high) if is_low else (low, min(high, converted))
         elif isinstance(validator, (MinLen, MaxLen)):
             if kind != "str":
@@ -435,13 +438,10 @@ def _plan_column(
                 "strategy for values it accepts"
             ) from None
         pool = st.from_regex(pattern, fullmatch=True)
-    if spec is not None and spec.float32:
-        if unique:
-            raise InvalidArgument(
-                f"column {name!r}: Unique on a {dtype_label(base_type)} column cannot be "
-                "generated yet"
-            )
-        low, high = _float32_within(low, high)
+    if float32 and unique:
+        raise InvalidArgument(
+            f"column {name!r}: Unique on a {dtype_label(base_type)} column cannot be generated yet"
+        )
     if spec is not None and spec.time_zone is not None:
         for validator in column.validators:
             if isinstance(validator, (Range, Ge, Gt, Le, Lt, In)):
@@ -461,7 +461,7 @@ def _plan_column(
         "pool": pool,
         "missing_ok": column.missing_ok,
         "dtype": None if spec is None else spec.dtype,
-        "float32": spec is not None and spec.float32,
+        "float32": float32,
         "time_zone": None if spec is None else spec.time_zone,
         "step": step,
     }
@@ -514,23 +514,37 @@ def _float32(value: float) -> float:
         return float(np.float32(value))
 
 
-def _float32_within(low: float, high: float) -> tuple[float, float]:
-    """The bounds narrowed to single-precision values, so that rounding a value between them to
-    single precision stays between them.
+def _float32_bound(name: str, bound: float, is_low: bool, strict: bool) -> float:
+    """``bound`` as an inclusive single-precision bound.
 
-    polars compares a single-precision column with its bounds rounded to single precision, and a
-    strict bound rounded onto a value excludes it there. So a bound that is no single-precision
-    value is moved one step inwards from where it rounds to, whichever way that is.
+    pandas and polars compare a single-precision column with its bounds rounded to single
+    precision, so a strict bound excludes the value it rounds to, rather than the bound itself.
+    Bounds that are single-precision values also keep values rounded to single precision
+    between them.
     """
-    with np.errstate(over="ignore", under="ignore"):
-        low32, high32 = np.float32(low), np.float32(high)
-    inf = np.float32(math.inf)
+    rounded = np.float32(_float32(bound))
+    inwards = np.float32(math.inf if is_low else -math.inf)
+    if strict:
+        if rounded == inwards:
+            # Nothing is beyond infinity
+            raise no_value(name)
+        # Stepping past the largest single-precision value gives infinity, without a warning
+        with np.errstate(over="ignore"):
+            rounded = np.nextafter(rounded, inwards)
+    value = float(rounded)
+    # pandas compares with a bound unrounded, in double precision, when the bound is a numpy
+    # float64 or integer, a Decimal, or on numpy < 2 a Python float beyond single precision, so
+    # the bound also keeps to the single-precision values that hold against it unrounded:
+    # https://github.com/kitagry/pavise/issues/163
+    exact = np.float32(_float32(bound))
     # Compared as Python floats: numpy 2 compares a float32 with a Python float in float32
-    if float(low32) != low:
-        low32 = np.nextafter(low32, inf)
-    if float(high32) != high:
-        high32 = np.nextafter(high32, -inf)
-    return float(low32), float(high32)
+    unrounded = float(exact)
+    if (unrounded < bound if is_low else unrounded > bound) or (strict and unrounded == bound):
+        if exact == inwards:
+            raise no_value(name)
+        with np.errstate(over="ignore"):
+            unrounded = float(np.nextafter(exact, inwards))
+    return max(value, unrounded) if is_low else min(value, unrounded)
 
 
 def _bounds(validator: Range | Ge | Gt | Le | Lt) -> list[tuple[Any, bool, bool]]:
@@ -541,7 +555,7 @@ def _bounds(validator: Range | Ge | Gt | Le | Lt) -> list[tuple[Any, bool, bool]
 
 
 def _convert_bound(
-    name: str, kind: Kind, validator: str, bound: Any, is_low: bool, strict: bool
+    name: str, kind: Kind, validator: str, bound: Any, is_low: bool, strict: bool, float32: bool
 ) -> float:
     """A bound in the column's unit, made inclusive."""
     if kind in ("int", "float"):
@@ -552,7 +566,13 @@ def _convert_bound(
             raise _bad_bound(name, kind, validator, bound)
     if kind == "float":
         value = _to_float(bound)
-        return math.nextafter(value, math.inf if is_low else -math.inf) if strict else value
+        if float32:
+            return _float32_bound(name, value, is_low, strict)
+        inwards = math.inf if is_low else -math.inf
+        if strict and value == inwards:
+            # Nothing is beyond infinity
+            raise no_value(name)
+        return math.nextafter(value, inwards) if strict else value
     if kind == "int":
         if not isinstance(bound, int) and math.isinf(bound):
             # Left infinite, an empty range is then reported as having no value

@@ -1,10 +1,13 @@
 """The pandas index, and columns annotated with a pandas or polars dtype."""
 
+import math
 import warnings
 from dataclasses import make_dataclass
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Any, Literal, Protocol
 
+import numpy as np
 import pandas as pd
 import polars as pl
 import pyarrow as pa
@@ -17,7 +20,7 @@ from pavise._strategies.strategy import Backend, dataframes, generate
 from pavise.checks import Key, UniqueKeys
 from pavise.polars import DataFrame as PolarsDataFrame
 from pavise.types import NotRequiredColumn
-from pavise.validators import Gt, In, Lt, MaxLen, MinLen, Range, Regex, Unique
+from pavise.validators import Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 from ._examples import first_example
 
@@ -390,6 +393,54 @@ def test_polars_single_precision_bounds_hold_after_rounding_the_bound():
         dataframes(TinyFloat32Schema, "polars")
 
 
+FLOAT32_DTYPES: dict[Backend, Any] = {"pandas": pd.Float32Dtype, "polars": pl.Float32}
+JUST_ABOVE_ONE = math.nextafter(1.0, math.inf)
+JUST_BELOW_ONE = math.nextafter(1.0, -math.inf)
+FLOAT32_MAX = float(np.finfo(np.float32).max)
+# Rounds to infinity in single precision
+HALFWAY_TO_INFINITY = 3.4028235677973366e38
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        # JUST_ABOVE_ONE and JUST_BELOW_ONE round to 1.0 in single precision, which a strict
+        # bound on them then excludes
+        [Lt(JUST_ABOVE_ONE)],
+        [Gt(JUST_BELOW_ONE)],
+        [Gt(JUST_BELOW_ONE), Lt(JUST_ABOVE_ONE + 1)],
+    ],
+)
+def test_single_precision_strict_bounds_exclude_the_value_they_round_to(
+    backend: Backend, bounds: list[Any]
+):
+    schema = make_dataclass("Schema", [("value", annotated(FLOAT32_DTYPES[backend], *bounds))])
+
+    # Edges put the bounds themselves in the rows; generate raises for rows that break them
+    df = generate(schema, backend, rows=1_000, seed=0, edges=True)
+
+    assert 1.0 not in values(df["value"])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        # 5e-324 rounds to 0.0 in single precision, which Lt then excludes
+        [Range(0.0, 5e-324), Lt(5e-324)],
+        # Nothing is above infinity
+        [Gt(HALFWAY_TO_INFINITY)],
+        [Lt(-HALFWAY_TO_INFINITY)],
+    ],
+)
+def test_single_precision_strict_bounds_can_leave_no_value(backend: Backend, bounds: list[Any]):
+    schema = make_dataclass("Schema", [("value", annotated(FLOAT32_DTYPES[backend], *bounds))])
+
+    with pytest.raises(InvalidArgument, match=r"'value'.*no value"):
+        dataframes(schema, backend)
+
+
 class Float32KeySchema(UniqueKeys[Key[Literal["flag", "value"]]], Protocol):
     flag: bool
     value: pd.Float32Dtype
@@ -520,3 +571,50 @@ def test_overrides_of_a_time_zone_column_take_aware_datetimes():
     df = first_example(strategy)
 
     assert all(datetime(2020, 1, 1, tzinfo=UTC) <= v for v in values(df["at"]))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("bounds", "allowed"),
+    [
+        # numpy < 2 compares single-precision values with bounds beyond them in double
+        # precision, and numpy >= 2 and polars with the bounds rounded to single precision
+        ([Range(-HALFWAY_TO_INFINITY, -1.0)], lambda v: -FLOAT32_MAX <= v <= -1.0),
+        ([Range(1.0, HALFWAY_TO_INFINITY)], lambda v: 1.0 <= v <= FLOAT32_MAX),
+        ([Ge(math.nextafter(FLOAT32_MAX, math.inf))], lambda v: v == math.inf),
+        ([Le(-math.nextafter(FLOAT32_MAX, math.inf))], lambda v: v == -math.inf),
+        # numpy < 2 compares in double precision from 3.4e38 on, below the largest float32,
+        # where this bound rounds outwards to a single-precision value below it
+        ([Range(-3.4024096038173265e38, 0.0)], lambda v: v >= -3.4024096038173265e38),
+        ([Range(0.0, 3.4024096038173265e38)], lambda v: v <= 3.4024096038173265e38),
+    ],
+)
+def test_single_precision_bounds_beyond_single_precision_hold_on_every_numpy(
+    backend: Backend, bounds: list[Any], allowed: Any
+):
+    schema = make_dataclass("Schema", [("value", annotated(FLOAT32_DTYPES[backend], *bounds))])
+
+    df = generate(schema, backend, rows=1_000, seed=0, edges=True)
+
+    assert all(allowed(v) for v in values(df["value"]) if v is not None)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "bound",
+    [
+        # pandas compares with these unrounded, in double precision, where the single-precision
+        # value each rounds to lies outside it
+        Ge(np.float64(0.7)),
+        Le(np.float64(0.1)),
+        Ge(Decimal("0.7")),
+        Le(Decimal("0.1")),
+        # Bound does not name numpy integers, which pavise accepts as bounds at runtime
+        Ge(np.int64(16_777_217)),  # pyright: ignore[reportArgumentType]
+    ],
+)
+def test_single_precision_bounds_compared_unrounded_hold(backend: Backend, bound: Any):
+    schema = make_dataclass("Schema", [("value", annotated(FLOAT32_DTYPES[backend], bound))])
+
+    # Edges put the bounds themselves in the rows; generate raises for rows that break them
+    generate(schema, backend, rows=1_000, seed=0, edges=True)
