@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Protocol
 
@@ -781,7 +781,7 @@ def test_incomparable_bound_on_pyarrow_timestamp_column() -> None:
         pytest.skip("pd.ArrowDtype requires pandas 1.5+")
 
     class Schema(Protocol):
-        v: Annotated[Any, Ge(datetime(2020, 1, 1, tzinfo=timezone.utc))]
+        v: Annotated[Any, Ge(datetime(2020, 1, 1, tzinfo=UTC))]
 
     df = pd.DataFrame(
         {"v": pd.array([datetime(2021, 1, 1)], dtype=pd.ArrowDtype(pa.timestamp("us")))}

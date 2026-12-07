@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Collection, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import numpy as np
@@ -253,7 +253,7 @@ def _accepted_pool(plan: ColumnPlan, backend: Backend, values: list[Any]) -> np.
     for value in values:
         if plan.time_zone is not None and isinstance(value, datetime) and value.tzinfo is not None:
             # Values of a column in a time zone are generated as naive datetimes read as UTC
-            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+            value = value.astimezone(UTC).replace(tzinfo=None)
         unit = convert_value(plan.kind, value)
         if unit is None:
             raise InvalidArgument(

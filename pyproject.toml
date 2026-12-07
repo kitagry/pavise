@@ -87,8 +87,3 @@ ignore = []
 # Test files need to test both Union[X, Y] and X | Y syntax
 "tests/test_pandas/test_dataframe.py" = ["UP007", "UP045"]
 "tests/test_polars/test_dataframe.py" = ["UP007", "UP045"]
-# TODO: drop once the open PRs touching these files are merged, and use datetime.UTC there
-"src/pavise/_strategies/strategy.py" = ["UP017"]
-"tests/test_pandas/test_validators.py" = ["UP017"]
-"tests/test_strategies/test_index_dtypes.py" = ["UP017"]
-"tests/test_strategies/test_unsupported.py" = ["UP017"]
