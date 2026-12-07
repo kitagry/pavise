@@ -442,14 +442,6 @@ def _plan_column(
                 "generated yet"
             )
         low, high = _float32_within(low, high)
-    if spec is not None and spec.no_string_validators:
-        for validator in column.validators:
-            if isinstance(validator, (MinLen, MaxLen, Regex)):
-                raise InvalidArgument(
-                    f"column {name!r}: {type(validator).__name__} on a "
-                    f"{dtype_label(base_type)} column cannot be generated, as pavise cannot "
-                    "validate it yet: https://github.com/kitagry/pavise/issues/152"
-                )
     if spec is not None and spec.time_zone is not None:
         for validator in column.validators:
             if isinstance(validator, (Range, Ge, Gt, Le, Lt, In)):

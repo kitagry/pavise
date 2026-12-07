@@ -15,8 +15,9 @@ from hypothesis.errors import InvalidArgument
 
 from pavise._strategies.strategy import Backend, dataframes, generate
 from pavise.checks import Key, UniqueKeys
+from pavise.polars import DataFrame as PolarsDataFrame
 from pavise.types import NotRequiredColumn
-from pavise.validators import Gt, In, Lt, MinLen, Range, Regex, Unique
+from pavise.validators import Gt, In, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 from ._examples import first_example
 
@@ -244,6 +245,33 @@ def test_enum_values_are_its_categories_narrowed_by_in():
     assert set(values(df["size"])) == {"s", "m"}
 
 
+class CategoricalStringSchema(Protocol):
+    code: Annotated[pl.Categorical, MinLen(2), MaxLen(3), Regex("[a-c]+")]
+
+
+def enum_string_schema() -> type:
+    return make_dataclass(
+        "EnumStringSchema",
+        [("size", annotated(pl.Enum(["s", "m", "ml", "xl", "xxl"]), MinLen(2), Regex("x+l")))],
+    )
+
+
+def test_string_validators_bound_categorical_values():
+    df = first_example(dataframes(CategoricalStringSchema, "polars", min_rows=20))
+
+    assert df["code"].dtype == pl.Categorical
+    assert all(2 <= len(v) <= 3 and set(v) <= set("abc") for v in values(df["code"]))
+    assert isinstance(PolarsDataFrame[CategoricalStringSchema](df), pl.DataFrame)
+
+
+def test_string_validators_narrow_enum_values():
+    schema = enum_string_schema()
+    df = generate(schema, "polars", rows=100, seed=8)
+
+    assert set(values(df["size"])) == {"xl", "xxl"}
+    assert isinstance(PolarsDataFrame[schema](df), pl.DataFrame)
+
+
 def window_schema() -> type:
     return make_dataclass(
         "WindowSchema",
@@ -300,16 +328,6 @@ class TimeSchema(Protocol):
     value: pl.Time
 
 
-class CategoricalLengthSchema(Protocol):
-    value: Annotated[pl.Categorical, MinLen(1)]
-
-
-def enum_regex_schema() -> type:
-    return make_dataclass(
-        "EnumRegexSchema", [("value", annotated(pl.Enum(["a", "b"]), Regex("a")))]
-    )
-
-
 class PandasDtypeSchema(Protocol):
     value: pd.Int32Dtype
 
@@ -327,8 +345,6 @@ class PolarsDtypeSchema(Protocol):
         (UniqueFloat32Schema, "pandas", r"'value'.*Unique.*Float32"),
         (DecimalSchema, "polars", r"'value'.*Decimal"),
         (TimeSchema, "polars", r"'value'.*Time"),
-        (CategoricalLengthSchema, "polars", r"'value'.*MinLen.*Categorical.*issues/152"),
-        (enum_regex_schema, "polars", r"'value'.*Regex.*Enum.*issues/152"),
         (PandasDtypeSchema, "polars", r"'value'.*Int32Dtype.*pandas"),
         (PolarsDtypeSchema, "pandas", r"'value'.*Int32.*polars"),
     ],

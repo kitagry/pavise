@@ -104,16 +104,16 @@ def find_violation(series: "pl.Series", validator: Any, col_name: str) -> Violat
             ~is_in_values(series, validator.allowed_values), "contains values not in allowed values"
         )
     elif isinstance(validator, Regex):
-        violation = _find_regex(series, validator, col_name)
+        violation = _find_regex(_strings(series), validator, col_name)
     elif isinstance(validator, MinLen):
         violation = Violation(
-            series.str.len_chars() < validator.min_length,
+            _strings(series).str.len_chars() < validator.min_length,
             "contains strings shorter than minimum length",
             with_length,
         )
     elif isinstance(validator, MaxLen):
         violation = Violation(
-            series.str.len_chars() > validator.max_length,
+            _strings(series).str.len_chars() > validator.max_length,
             "contains strings longer than maximum length",
             with_length,
         )
@@ -133,6 +133,23 @@ def find_violation(series: "pl.Series", validator: Any, col_name: str) -> Violat
     if not mask.any():
         return None
     return Violation(mask, violation.message, violation.format_value)
+
+
+def _is_categorical(dtype: "pl.DataType") -> bool:
+    return dtype in (pl.Categorical, pl.Enum)
+
+
+def _strings(series: "pl.Series") -> "pl.Series":
+    """
+    The series as strings for the string validators: polars' ``str`` methods only take String
+    columns, while a Categorical or Enum column holds strings too, as a pandas category does.
+    """
+    return series.cast(pl.String) if _is_categorical(series.dtype) else series
+
+
+def _strings_expr(column: "pl.Expr", dtype: "pl.DataType") -> "pl.Expr":
+    """``_strings`` as an expression."""
+    return column.cast(pl.String) if _is_categorical(dtype) else column
 
 
 def get_invalid_samples(
@@ -502,11 +519,11 @@ def passing_expr(column: "pl.Expr", dtype: "pl.DataType", validator: Any) -> "pl
             return None
         invalid = ~invalid
     elif isinstance(validator, Regex):
-        invalid = ~column.str.contains(fullmatch_pattern(validator.pattern))
+        invalid = ~_strings_expr(column, dtype).str.contains(fullmatch_pattern(validator.pattern))
     elif isinstance(validator, MinLen):
-        invalid = column.str.len_chars() < validator.min_length
+        invalid = _strings_expr(column, dtype).str.len_chars() < validator.min_length
     elif isinstance(validator, MaxLen):
-        invalid = column.str.len_chars() > validator.max_length
+        invalid = _strings_expr(column, dtype).str.len_chars() > validator.max_length
     else:
         return None
     return ~invalid.fill_null(False).any()

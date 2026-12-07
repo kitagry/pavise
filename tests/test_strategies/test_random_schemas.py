@@ -97,10 +97,6 @@ def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
         dtypes: list[Any] = []
     else:
         dtypes = DTYPES[backend].get(base, [])
-        if validators:
-            # pavise cannot apply string validators to a Categorical column:
-            # https://github.com/kitagry/pavise/issues/152
-            dtypes = [dtype for dtype in dtypes if dtype is not pl.Categorical]
     if dtypes and draw(st.booleans()):
         base = draw(st.sampled_from(dtypes))
     if draw(st.booleans()):
