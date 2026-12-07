@@ -13,23 +13,13 @@ from pavise._strategies.strategy import Backend, dataframes
 from pavise.checks import Key, UniqueKeys, dataframe_check
 from pavise.types import NotRequiredColumn
 from pavise.validators import (
-    Custom,
     Ge,
     In,
     MaxLen,
     MinLen,
     Range,
-    Regex,
     Unique,
 )
-
-
-class RegexSchema(Protocol):
-    email: Annotated[str, Regex(r"\w+@\w+")]
-
-
-class CustomSchema(Protocol):
-    even: Annotated[int, Custom(lambda v: v % 2 == 0, "must be even")]
 
 
 class NotRequiredSchema(Protocol):
@@ -147,8 +137,6 @@ class UniqueBoolSchema(Protocol):
 @pytest.mark.parametrize(
     ("schema", "message"),
     [
-        (RegexSchema, r"'email'.*Regex"),
-        (CustomSchema, r"'even'.*Custom"),
         (NotRequiredSchema, r"'age'.*NotRequiredColumn"),
         (IndexSchema, r"'__index__'"),
         (ListSchema, r"'tags'.*list"),

@@ -11,17 +11,20 @@ from __future__ import annotations
 
 import math
 import numbers
+import re
 import struct
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, get_args, get_origin
 
+from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._annotations import SchemaColumn, dataframe_columns
 from pavise.checks import UniqueCheck, get_dataframe_checks
-from pavise.validators import Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Unique
+from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 Kind = Literal["int", "float", "str", "bool", "datetime", "date", "timedelta"]
 
@@ -71,6 +74,9 @@ class ColumnPlan:
     ``low`` and ``high`` are inclusive bounds, in the column's unit (see the module docstring).
     ``choices``, when set, are the only values to generate, given in the same unit.
     ``capacity`` is how many distinct non-null values the column can hold.
+    ``checks`` are validators only the backend can apply to a value (Custom and Regex), and
+    ``pool``, when set, is the hypothesis strategy that values are drawn from instead of being
+    generated with numpy: an override, or the column's Regex.
     """
 
     name: str
@@ -83,10 +89,18 @@ class ColumnPlan:
     max_len: int | None = None
     choices: tuple[Any, ...] | None = None
     capacity: float = math.inf
+    validators: tuple[Any, ...] = ()
+    checks: tuple[Any, ...] = ()
+    pool: st.SearchStrategy[Any] | None = None
 
 
-def plan_columns(schema: type) -> list[ColumnPlan]:
-    """Plan every column of ``schema``, rejecting what cannot be generated."""
+def plan_columns(
+    schema: type, overrides: Mapping[str, st.SearchStrategy[Any]] | None = None
+) -> list[ColumnPlan]:
+    """Plan every column of ``schema``, rejecting what cannot be generated.
+
+    ``overrides`` maps column names to the strategies their values are drawn from.
+    """
     for check in get_dataframe_checks(schema):
         if isinstance(check, UniqueCheck):
             raise InvalidArgument(
@@ -97,14 +111,41 @@ def plan_columns(schema: type) -> list[ColumnPlan]:
             f"dataframe check {check.name!r} cannot be generated yet; "
             "generating DataFrame-level checks is not supported"
         )
-    return [_plan_column(name, column) for name, column in dataframe_columns(schema).items()]
+    columns = dataframe_columns(schema)
+    overrides = dict(overrides or {})
+    for name, strategy in overrides.items():
+        if name not in columns:
+            raise InvalidArgument(f"overrides names {name!r}, which is not a column of the schema")
+        if not isinstance(strategy, st.SearchStrategy):
+            raise InvalidArgument(
+                f"overrides[{name!r}] must be a hypothesis SearchStrategy, got {strategy!r}"
+            )
+    plans = []
+    for name, column in columns.items():
+        try:
+            plans.append(_plan_column(name, column, overrides.get(name)))
+        except InvalidArgument as e:
+            # Only a type or validator pavise cannot generate is worth pointing overrides at,
+            # not bounds that leave no value
+            if name not in overrides or not str(e).endswith(_UNSUPPORTED):
+                raise
+            raise InvalidArgument(
+                f"{e}, even with overrides: overrides only supply the values of "
+                f"{', '.join(KINDS.values())} columns"
+            ) from None
+    return plans
+
+
+_UNSUPPORTED = "cannot be generated yet"
 
 
 def _unsupported(name: str, what: str) -> InvalidArgument:
-    return InvalidArgument(f"column {name!r}: {what} cannot be generated yet")
+    return InvalidArgument(f"column {name!r}: {what} {_UNSUPPORTED}")
 
 
-def _plan_column(name: str, column: SchemaColumn) -> ColumnPlan:
+def _plan_column(
+    name: str, column: SchemaColumn, override: st.SearchStrategy[Any] | None = None
+) -> ColumnPlan:
     if name == "__index__":
         raise _unsupported(name, "the index")
     if column.missing_ok:
@@ -135,6 +176,8 @@ def _plan_column(name: str, column: SchemaColumn) -> ColumnPlan:
     min_len, max_len = 0, None
     unique = False
     allowed: list[Any] | None = None
+    checks: list[Any] = []
+    pool = override
     for validator in column.validators:
         validator_name = type(validator).__name__
         if isinstance(validator, Unique):
@@ -160,10 +203,31 @@ def _plan_column(name: str, column: SchemaColumn) -> ColumnPlan:
                 max_len = (
                     validator.max_length if max_len is None else min(max_len, validator.max_length)
                 )
+        elif isinstance(validator, Regex):
+            if kind != "str":
+                raise InvalidArgument(f"column {name!r}: Regex cannot be used on a {kind} column")
+            checks.append(validator)
+        elif isinstance(validator, Custom):
+            checks.append(validator)
         else:
             raise _unsupported(name, validator_name)
 
+    regexes = [v for v in checks if isinstance(v, Regex)]
+    if pool is None and regexes and literal is None and allowed is None:
+        # Literal and In choices are only narrowed down by the checks
+        pattern = regexes[0].pattern
+        try:
+            # from_regex only compiles the pattern when drawing, after the test has started
+            re.compile(pattern)
+        except re.error as e:
+            raise InvalidArgument(
+                f"column {name!r}: Regex({pattern!r}) cannot be generated, as Python's re "
+                f"rejects it ({e}); pass overrides={{{name!r}: ...}} with a hypothesis "
+                "strategy for values it accepts"
+            ) from None
+        pool = st.from_regex(pattern, fullmatch=True)
     plan = ColumnPlan(name, kind, nullable, unique, low, high, min_len, max_len)
+    extra = {"validators": tuple(column.validators), "checks": tuple(checks), "pool": pool}
     if literal is not None or allowed is not None:
         candidates = literal if literal is not None else allowed
         assert candidates is not None
@@ -173,22 +237,32 @@ def _plan_column(name: str, column: SchemaColumn) -> ColumnPlan:
             dict.fromkeys(
                 converted
                 for v in candidates
-                if (converted := _convert_choice(kind, v)) is not None and _within(plan, converted)
+                if (converted := _convert_choice(kind, v)) is not None and within(plan, converted)
             )
         )
         if not choices:
-            raise _no_value(name)
+            raise no_value(name)
         return ColumnPlan(
-            name, kind, nullable, unique, low, high, min_len, max_len, choices, len(choices)
+            name,
+            kind,
+            nullable,
+            unique,
+            low,
+            high,
+            min_len,
+            max_len,
+            choices,
+            len(choices),
+            **extra,
         )
     if low > high or (max_len is not None and min_len > max_len):
-        raise _no_value(name)
+        raise no_value(name)
     return ColumnPlan(
-        name, kind, nullable, unique, low, high, min_len, max_len, None, _capacity(plan)
+        name, kind, nullable, unique, low, high, min_len, max_len, None, _capacity(plan), **extra
     )
 
 
-def _no_value(name: str) -> InvalidArgument:
+def no_value(name: str) -> InvalidArgument:
     return InvalidArgument(
         f"column {name!r}: no value satisfies its validators within the values pavise generates"
     )
@@ -221,7 +295,7 @@ def _convert_bound(
         if is_low:
             return int(math.floor(bound)) + 1 if strict else int(math.ceil(bound))
         return int(math.ceil(bound)) - 1 if strict else int(math.floor(bound))
-    value = _convert_value(kind, bound)
+    value = convert_value(kind, bound)
     if value is None:
         if isinstance(bound, datetime) and bound.tzinfo is not None:
             raise InvalidArgument(
@@ -240,7 +314,7 @@ def _bad_bound(name: str, kind: Kind, validator: str, bound: Any) -> InvalidArgu
     )
 
 
-def _convert_value(kind: Kind, value: Any) -> Any:
+def convert_value(kind: Kind, value: Any) -> Any:
     """``value`` in the column's unit, or None if the column cannot hold it."""
     if kind == "int":
         ok = isinstance(value, numbers.Integral) and not isinstance(value, bool)
@@ -281,10 +355,10 @@ def _convert_choice(kind: Kind, value: Any) -> Any:
     if kind == "datetime" and not isinstance(value, datetime):
         # polars does not match a date in a datetime column, and pandas is deprecating it
         return None
-    return _convert_value(kind, value)
+    return convert_value(kind, value)
 
 
-def _within(plan: ColumnPlan, value: Any) -> bool:
+def within(plan: ColumnPlan, value: Any) -> bool:
     if plan.kind == "str":
         return plan.min_len <= len(value) and (plan.max_len is None or len(value) <= plan.max_len)
     if plan.kind == "bool":
