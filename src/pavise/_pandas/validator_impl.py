@@ -98,8 +98,11 @@ def find_violation(
             return None
         violation = Violation(series.duplicated(keep=False), "contains duplicate values")
     elif isinstance(validator, In):
+        # isin is False rather than NA for nulls, so leave them to the optional check as
+        # the comparison validators do
         violation = Violation(
-            ~series.isin(validator.allowed_values), "contains values not in allowed values"
+            ~series.isin(validator.allowed_values) & series.notna(),
+            "contains values not in allowed values",
         )
     elif isinstance(validator, Regex):
         violation = _find_regex(series, validator, col_name)

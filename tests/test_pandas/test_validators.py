@@ -3,6 +3,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Protocol
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -82,6 +83,34 @@ def test_in_validator_rejects_disallowed_values():
     df = pd.DataFrame({"status": ["pending", "invalid", "approved"]})
     with pytest.raises(ValidationError, match="status.*allowed values"):
         DataFrame[StatusSchema](df)
+
+
+@pytest.mark.parametrize(
+    ("annotation", "values", "dtype"),
+    [
+        pytest.param(Annotated[str | None, In(["a", "b"])], ["a", None, "b"], None, id="str-none"),
+        pytest.param(Annotated[float | None, In([1.0, 2.0])], [1.0, np.nan], None, id="float-nan"),
+        pytest.param(Annotated[int | None, In([1, 2])], [1, None, 2], "Int64", id="Int64-na"),
+        pytest.param(Annotated[str | None, In(["a"])], ["a", None], "string", id="string-na"),
+    ],
+)
+def test_in_validator_ignores_null_in_optional_column(
+    annotation: Any, values: list[Any], dtype: Any
+) -> None:
+    """In validator skips nulls in Optional columns like the comparison validators do"""
+    schema = type("Schema", (), {"__annotations__": {"v": annotation}})
+    df = pd.DataFrame({"v": pd.Series(values, dtype=dtype)})
+    DataFrame[schema](df)
+
+
+def test_in_validator_still_rejects_null_in_non_optional_column() -> None:
+    """Nulls in a non-Optional column are rejected by the null check, not by In"""
+
+    class Schema(Protocol):
+        v: Annotated[str, In(["a"])]
+
+    with pytest.raises(ValidationError, match="v.*non-optional but contains null"):
+        DataFrame[Schema](pd.DataFrame({"v": ["a", None]}))
 
 
 def test_regex_validator_accepts_matching_values():
