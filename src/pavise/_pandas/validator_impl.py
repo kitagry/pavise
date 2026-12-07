@@ -477,12 +477,19 @@ def _find_regex(series: pd.Series, validator: Regex, col_name: str) -> Violation
         try:
             # Compile the pattern as written first: wrapping can make an invalid pattern valid
             # (`a)|(b` becomes `^(?:a)|(b)$`), and the error then points into the user's text.
-            # One element because pyarrow skips compiling on empty input; count, unlike
-            # contains, does not warn about capture groups
+            # One element because pyarrow skips compiling on empty input
             pd.Series([""], dtype=series.dtype).str.count(validator.pattern)
+            # Python's re must accept the pattern as well, as on the other string dtypes, so
+            # RE2-only syntax like `\pL` is refused on every dtype; count does not check it
+            re.compile(validator.pattern)
             # pandas' pyarrow fullmatch only adds anchors that are missing, so `^a|b$` stays
-            # unanchored as a whole; group it ourselves like the polars backend does
-            matched = series.str.contains(fullmatch_pattern(validator.pattern), regex=True, na=True)
+            # unanchored as a whole; group it ourselves like the polars backend does. The
+            # anchored pattern matches once or not at all. count, unlike contains, does not
+            # warn that a pattern has capture groups, which only matter to extract:
+            # https://github.com/kitagry/pavise/issues/177
+            # A null counts as a match, as na=True does elsewhere: the optional check
+            # handles nulls
+            matched = series.str.count(fullmatch_pattern(validator.pattern)).fillna(1) > 0
         # pyarrow's ArrowInvalid (RE2 compile errors) subclasses ValueError; matching it by
         # base class avoids importing pyarrow, which is optional
         except (re.error, ValueError) as e:
