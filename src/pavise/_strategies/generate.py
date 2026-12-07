@@ -178,7 +178,7 @@ def _allowed(plan: ColumnPlan, value: object) -> bool:
 
 def to_array(plan: ColumnPlan, values: list[Any]) -> np.ndarray:
     """Values in the column's unit as an array of the dtype the column is generated in."""
-    if plan.kind == "str":
+    if plan.kind in ("str", "object"):
         array = np.empty(len(values), dtype=object)
         array[:] = values
         return array
@@ -312,7 +312,7 @@ def later_duplicates(columns: list[ColumnValues]) -> np.ndarray:
     rows = len(columns[0].values)
     codes = np.empty((rows, len(columns)), dtype=np.int64)
     for i, column in enumerate(columns):
-        _, codes[:, i] = np.unique(column.values, return_inverse=True)
+        codes[:, i] = content_codes(column.values)
         if column.nulls is not None:
             codes[column.nulls, i] = -1
     duplicated = np.ones(rows, dtype=bool)
@@ -350,3 +350,50 @@ def key_values(
         picked[nulls] = 0
         columns.append(ColumnValues(values[picked], nulls if plan.nullable else None))
     return columns
+
+
+def content_codes(values: np.ndarray) -> np.ndarray:
+    """A code for each value, equal for values with equal content.
+
+    Values of an override can be lists or dicts, which do not hash, or of several types, which
+    do not sort, so those are compared by content instead.
+    """
+    try:
+        return np.unique(values, return_inverse=True)[1].reshape(-1)
+    except TypeError:
+        codes: dict[Any, int] = {}
+        return np.array(
+            [codes.setdefault(content_key(v), len(codes)) for v in values], dtype=np.int64
+        )
+
+
+def distinct(values: np.ndarray) -> np.ndarray:
+    """The first occurrence of each distinct value, in order."""
+    _, first = np.unique(content_codes(values), return_index=True)
+    return values[np.sort(first)]
+
+
+def content_key(value: Any) -> Any:
+    """A hashable stand-in for a value, equal for values with equal content.
+
+    Other values are compared as Python compares them, as pandas and polars do when they look
+    for duplicates: 1, 1.0 and True are the same value.
+    """
+    if isinstance(value, (list, tuple)) or (
+        isinstance(value, np.ndarray) and value.dtype == object
+    ):
+        return (_LIST, tuple(content_key(v) for v in value))
+    if isinstance(value, dict):
+        return (_DICT, tuple(sorted((repr(k), content_key(v)) for k, v in value.items())))
+    try:
+        hash(value)
+    except TypeError:
+        return (_REPR, repr(value))
+    return value
+
+
+class _Tag:
+    """Marks the stand-in of a list, dict or unhashable value, which no other value equals."""
+
+
+_LIST, _DICT, _REPR = _Tag(), _Tag(), _Tag()

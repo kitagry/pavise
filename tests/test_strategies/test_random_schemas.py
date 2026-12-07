@@ -32,6 +32,14 @@ def is_lucky(value: Any) -> bool:
     return hash(value) % 3 != 0
 
 
+OVERRIDDEN_TYPES: list[tuple[Any, st.SearchStrategy[Any]]] = [
+    (list[int], st.lists(st.integers(-5, 5), max_size=3)),
+    (list[str] | None, st.lists(st.text(max_size=3), max_size=3)),
+    (int | str, st.one_of(st.integers(), st.text(max_size=3))),
+    (Annotated[int | str, Unique()], st.one_of(st.integers(0, 3), st.sampled_from(["a", "b"]))),
+    (Any, st.integers()),
+]
+
 # Dtypes that can stand for each Python type, written as classes so that they take "| None"
 DTYPES: dict[str, dict[Any, list[Any]]] = {
     "pandas": {
@@ -116,6 +124,13 @@ def test_generated_dataframes_validate_for_random_schemas(backend: Backend, data
     types = data.draw(st.lists(column_types(backend), min_size=1, max_size=4))
     types = [NotRequiredColumn[t] if data.draw(st.booleans()) else t for t in types]
     fields = [(f"c{i}", t) for i, t in enumerate(types)]
+    # Columns the generator does not make, with values from overrides
+    overrides = {}
+    for i, (annotation, values) in enumerate(
+        data.draw(st.lists(st.sampled_from(OVERRIDDEN_TYPES), max_size=2))
+    ):
+        fields.append((f"o{i}", annotation))
+        overrides[f"o{i}"] = values
     if data.draw(st.booleans()):
         fields.insert(0, ("__index__", data.draw(column_types(backend, index=True))))
     schema = make_dataclass("Schema", fields)
@@ -127,7 +142,7 @@ def test_generated_dataframes_validate_for_random_schemas(backend: Backend, data
             schema = unique(*key)(schema)
 
     try:
-        strategy = dataframes(schema, backend, max_rows=200)
+        strategy = dataframes(schema, backend, max_rows=200, overrides=overrides)
     except InvalidArgument as e:
         # Bounds such as Gt(1) and Lt(2) on an int column leave no value, and Unique on
         # single-precision floats, or keys over them, are not generated

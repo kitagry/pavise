@@ -48,9 +48,11 @@ def dataframes(
     or with a ``Regex`` validator, takes its values from a pool of 1 to 32 values drawn from
     the strategy (from ``hypothesis.strategies.from_regex`` for a ``Regex``). Values that the
     column's validators reject are left out of the pool, and an ``Optional`` column still gets
-    nulls. A ``Unique`` such column draws a distinct value for each row, so it holds 100 rows
-    at most: ``max_rows`` is lowered to 100, and a ``min_rows`` above it is rejected. It also
-    holds no more rows than the distinct values the strategy gave. Rows that
+    nulls. Columns of types the generator does not make (list and struct columns, unions,
+    ``Any`` and other dtypes) need an override, whose values they hold as they are. A
+    ``Unique`` column with an override or a ``Regex`` draws a distinct value for each row, so it
+    holds 100 rows at most: ``max_rows`` is lowered to 100, and a ``min_rows`` above it is
+    rejected. It also holds no more rows than the distinct values the strategy gave. Rows that
     a ``Custom`` validator rejects are generated again.
 
     Example:

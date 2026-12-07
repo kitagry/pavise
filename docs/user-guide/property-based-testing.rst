@@ -132,8 +132,8 @@ values of the strategy.
 - A value of the wrong type for the column, such as ``1.5`` for an ``int`` column, raises
   ``InvalidArgument`` when it is drawn.
 - ``Optional`` columns still get nulls, at the same rates as other columns.
-- Only columns of the types listed above can be overridden: an override for a list column, for
-  example, is rejected.
+- Columns of types the generator does not make take their values from ``overrides`` only (see
+  `Types Given through Overrides`_).
 
 A ``Regex`` column takes its values the same way, from
 ``hypothesis.strategies.from_regex(pattern, fullmatch=True)``, unless it is overridden.
@@ -252,7 +252,8 @@ A column annotated with a dtype gets values of the matching Python type, then th
 
 A dtype can be written as the class (``pd.Int8Dtype``, ``pl.Datetime``) or as an instance
 (``pd.StringDtype("pyarrow")``, ``pl.Datetime("ms", "UTC")``). Unsigned 64-bit integers are
-generated up to 2\ :sup:`63` - 1. Other dtypes are rejected, and so are:
+generated up to 2\ :sup:`63` - 1. Other dtypes need ``overrides`` (see
+`Types Given through Overrides`_). These are rejected:
 
 - ``Unique`` or a unique key over a single-precision column (``Float32Dtype``, ``Float32``),
   whose distinct values can be equal once rounded
@@ -260,6 +261,57 @@ generated up to 2\ :sup:`63` - 1. Other dtypes are rejected, and so are:
   (``overrides`` for such a column may give aware datetimes, or naive ones read as UTC)
 - ``MinLen``, ``MaxLen`` and ``Regex`` on a polars ``Categorical`` or ``Enum`` column, which
   pavise cannot validate yet (`#152 <https://github.com/kitagry/pavise/issues/152>`_)
+
+Types Given through Overrides
+-----------------------------
+
+The generator does not make list and struct columns, unions such as ``int | str``, ``Any``, or
+dtypes outside the table above (``pd.ArrowDtype``, ``pl.List``, ``pl.Decimal`` and others).
+Such a column takes the values of its override as they are:
+
+.. code-block:: python
+
+   from dataclasses import dataclass
+
+   from pavise.validators import MaxLen
+
+
+   @dataclass
+   class Size:
+       width: int
+       height: int
+
+
+   class ItemSchema(Protocol):
+       tags: Annotated[list[str], MaxLen(3)]
+       size: Size | None
+       code: int | str
+
+
+   dataframes(
+       ItemSchema,
+       overrides={
+           "tags": st.lists(st.text(max_size=5)),
+           "size": st.builds(Size, st.integers(0, 9), st.integers(0, 9)),
+           "code": st.one_of(st.integers(), st.text()),
+       },
+   )
+
+- pavise checks each value as it checks the column, and values it rejects are left out of the
+  pool. Values that cannot be put in the column at all, such as a dict for a list column, are
+  left out too.
+- A struct column takes dicts, or instances of a dataclass, which become dicts (also within
+  lists).
+- The column gets the dtype pavise expects: ``pd.ArrowDtype`` for list and struct columns with
+  pandas, an object column for unions with pandas and polars (``pl.Object``), and the dtype
+  itself for a dtype annotation.
+- ``Unique`` and unique keys compare values as pandas and polars do: by content, so ``[1, 2]``
+  twice is a duplicate, and ``1``, ``1.0`` and ``True`` are duplicates of each other.
+- Types pavise does not validate in any column, such as ``Decimal``, and dtype classes that
+  need arguments, such as ``pd.ArrowDtype``, are rejected even with an override.
+
+Without an override, such a column is rejected when ``dataframes`` is called, and the error
+points at ``overrides``.
 
 Speed and Shrinking
 -------------------
@@ -281,11 +333,11 @@ Failures are reproducible as with any hypothesis test: the example database repl
 Limitations
 -----------
 
-Some schemas cannot be generated yet. ``dataframes`` raises
-``hypothesis.errors.InvalidArgument`` for them when it is called, before any test runs:
+Some schemas cannot be generated. ``dataframes`` raises ``hypothesis.errors.InvalidArgument``
+for them when it is called, before any test runs:
 
 - list and struct columns, unions such as ``int | str``, ``Any``, and dtypes that are not in
-  the table of `The Index and Dtypes`_
+  the table of `The Index and Dtypes`_, without ``overrides``
 - validators that leave no value, such as ``Annotated[int, Range(5, 1)]``
 
 .. example-raises: InvalidArgument
@@ -302,7 +354,7 @@ Some schemas cannot be generated yet. ``dataframes`` raises
 
 .. code-block:: text
 
-   InvalidArgument: column 'tags': list[str] columns cannot be generated yet
+   InvalidArgument: column 'tags': list[str] columns cannot be generated yet; pass overrides={'tags': ...} with a hypothesis strategy for its values
 
 A ``Custom`` function that rejects nearly every generated value cannot be satisfied by
 generating rows again. After 50 attempts, an ``InvalidArgument`` suggests an override with

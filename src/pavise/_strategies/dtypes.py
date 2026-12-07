@@ -66,6 +66,11 @@ def dtype_spec(name: str, annotation: Any, backend: str) -> DtypeSpec | None:
     return spec
 
 
+def is_dtype(annotation: Any) -> bool:
+    """Whether ``annotation`` is a pandas or polars dtype, as a class or an instance."""
+    return _is_pandas_dtype(annotation) or _is_polars_dtype(annotation)
+
+
 def dtype_label(annotation: Any) -> str:
     """A dtype annotation as written: a class by its name, an instance as the library prints it."""
     return annotation.__name__ if isinstance(annotation, type) else str(annotation)

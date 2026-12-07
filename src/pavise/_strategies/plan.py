@@ -23,12 +23,13 @@ import numpy as np
 from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
-from pavise._annotations import SchemaColumn, dataframe_columns
-from pavise._strategies.dtypes import dtype_label, dtype_spec
+from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
+from pavise._strategies.dtypes import dtype_label, dtype_spec, is_dtype
 from pavise.checks import DataFrameCheck, get_dataframe_checks
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
-Kind = Literal["int", "float", "str", "bool", "datetime", "date", "timedelta"]
+# "object" columns hold an override's values as they are, for types the generator does not make
+Kind = Literal["int", "float", "str", "bool", "datetime", "date", "timedelta", "object"]
 
 KINDS: dict[Any, Kind] = {
     int: "int",
@@ -109,6 +110,7 @@ class ColumnPlan:
     index_level: int | None = None
     multi_index: bool = False
     label: Any = None
+    source: Any = None
 
 
 @dataclass(frozen=True)
@@ -191,15 +193,97 @@ def plan_columns(
             else:
                 plans.append(_plan_column(name, column, overrides.get(name), backend))
         except InvalidArgument as e:
-            # Only a type or validator pavise cannot generate is worth pointing overrides at,
-            # not bounds that leave no value
-            if name not in overrides or not str(e).endswith(_UNSUPPORTED):
+            # Only a type or validator the generator does not make is worth pointing overrides
+            # at, not bounds that leave no value, nor an index type pavise does not validate
+            if not str(e).endswith(_UNSUPPORTED) or (name == INDEX and backend == "pandas"):
                 raise
-            raise InvalidArgument(
-                f"{e}, even with overrides: overrides only supply the values of "
-                f"{', '.join(KINDS.values())} columns"
-            ) from None
+            if name not in overrides:
+                raise InvalidArgument(
+                    f"{e}; pass overrides={{{name!r}: ...}} with a hypothesis strategy for its "
+                    "values"
+                ) from None
+            plans.append(_plan_as_is(schema, name, column, overrides[name], backend))
     return plans
+
+
+def _plan_as_is(
+    schema: type,
+    name: str,
+    column: SchemaColumn,
+    override: st.SearchStrategy[Any],
+    backend: str,
+) -> ColumnPlan:
+    """Plan a column holding the override's values as they are, which pavise checks."""
+    from pavise.exceptions import ValidationError
+
+    if column.nested:
+        try:
+            # Reports validators that have no meaning where they are written
+            field = nested_column_field(schema, name, column)
+        except ValidationError as e:
+            raise InvalidArgument(f"column {name!r}: {e}") from None
+        if backend == "pandas":
+            from pavise._pandas.nested import nested_dtype as pandas_nested_dtype
+
+            dtype: Any = pandas_nested_dtype(field)
+        else:
+            from pavise._polars.nested import nested_dtype as polars_nested_dtype
+
+            dtype = polars_nested_dtype(field)
+    elif isinstance(column.base_type, tuple):
+        _reject_unvalidated(name, column.base_type)
+        # polars holds values of several types only as objects
+        dtype = None if backend == "pandas" else _polars_object()
+    elif column.base_type is Any or get_origin(column.base_type) is Literal:
+        dtype = None
+    elif is_dtype(column.base_type):
+        dtype = _dtype_instance(name, column.base_type)
+    else:
+        _reject_unvalidated(name, (column.base_type,))
+        dtype = None
+    return ColumnPlan(
+        name,
+        "object",
+        column.nullable,
+        any(isinstance(v, Unique) for v in column.validators),
+        validators=tuple(column.validators),
+        pool=override,
+        missing_ok=column.missing_ok,
+        dtype=dtype,
+        source=(schema, column),
+    )
+
+
+def _reject_unvalidated(name: str, types: tuple[Any, ...]) -> None:
+    """Reject types pavise rejects in any column, which no override can give values of."""
+    unvalidated = [t for t in types if t not in KINDS]
+    if unvalidated:
+        raise InvalidArgument(
+            f"column {name!r}: pavise does not validate "
+            f"{', '.join(map(_type_name, unvalidated))} values, so no DataFrame of the schema "
+            "passes validation"
+        )
+
+
+def _dtype_instance(name: str, dtype: Any) -> Any:
+    """The dtype to give the column, for a dtype annotation the table does not map."""
+    if not isinstance(dtype, type):
+        return dtype
+    try:
+        return dtype()
+    except TypeError:
+        # Classes such as pl.List and pd.ArrowDtype need arguments, and a column holding only
+        # nulls, or no rows, would get a dtype pavise rejects without them
+        raise InvalidArgument(
+            f"column {name!r}: {dtype_label(dtype)} needs arguments to make a column of; annotate "
+            "the column with an instance of it instead"
+        ) from None
+
+
+def _polars_object() -> Any:
+    import polars as pl
+
+    return pl.Object
 
 
 _UNSUPPORTED = "cannot be generated yet"

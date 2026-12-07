@@ -30,6 +30,7 @@ from pavise._strategies.generate import (
     ColumnValues,
     Reject,
     all_values,
+    distinct,
     generate_column,
     key_values,
     later_duplicates,
@@ -74,7 +75,7 @@ def key_capacity(
         values = plan.capacity
         pool = None if settings is None else settings[name].pool
         if pool is not None:
-            values = len(np.unique(pool))
+            values = len(distinct(pool))
         elif plan.pool is not None:
             values = min(values, MAX_POOL_SIZE)
         null_rate = 0.1 if settings is None else settings[name].null_rate
@@ -242,7 +243,7 @@ def _enumerate_key(
     # A pooled column's values are its drawn pool, which its checks already accepted
     null_rates = [settings[plan.name].null_rate for plan in plans]
     values = [
-        np.unique(pool)
+        distinct(pool)
         if pool is not None
         # A column with only nulls needs one value of its dtype to put under them
         else all_values(replace(plan, capacity=1) if plan.nullable and rate >= 1 else plan)
