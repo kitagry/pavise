@@ -18,6 +18,8 @@ from pavise.checks import Key, UniqueKeys
 from pavise.types import NotRequiredColumn
 from pavise.validators import Gt, In, Lt, MinLen, Range, Regex, Unique
 
+from ._examples import first_example
+
 BACKENDS: list[Backend] = ["pandas", "polars"]
 QUICK = settings(max_examples=50, database=None, deadline=None)
 
@@ -488,7 +490,7 @@ def test_override_values_finer_than_the_unit_are_cut_to_it():
         min_rows=5,
     )
 
-    df = find(strategy, lambda df: True, settings=QUICK)
+    df = first_example(strategy)
 
     assert all(v.microsecond % 1000 == 0 for v in values(df["at"]))
 
@@ -506,6 +508,6 @@ def test_overrides_of_a_time_zone_column_take_aware_datetimes():
         min_rows=1,
     )
 
-    df = find(strategy, lambda df: True, settings=QUICK)
+    df = first_example(strategy)
 
     assert all(datetime(2020, 1, 1, tzinfo=timezone.utc) <= v for v in values(df["at"]))

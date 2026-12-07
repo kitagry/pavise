@@ -16,6 +16,8 @@ from pavise.pandas import DataFrame as PandasDataFrame
 from pavise.polars import DataFrame as PolarsDataFrame
 from pavise.validators import Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Unique
 
+from ._examples import first_example
+
 BACKENDS: list[Backend] = ["pandas", "polars"]
 DATAFRAME_CLASSES = {"pandas": PandasDataFrame, "polars": PolarsDataFrame}
 
@@ -371,7 +373,7 @@ def test_a_pandas_dataframe_without_columns_still_has_rows():
 
 
 def test_a_polars_dataframe_without_columns_has_no_rows():
-    assert len(find(dataframes(NoColumnsSchema, "polars"), lambda df: True)) == 0
+    assert len(first_example(dataframes(NoColumnsSchema, "polars"))) == 0
     with pytest.raises(InvalidArgument, match="no columns"):
         dataframes(NoColumnsSchema, "polars", min_rows=1)
     with pytest.raises(InvalidArgument, match="no columns"):
