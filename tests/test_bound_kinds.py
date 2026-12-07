@@ -56,6 +56,12 @@ COLUMNS: dict[str, tuple[Any, Any, Any]] = {
         pd.Series([datetime(1969, 12, 31, 23, 59, 59, 999999)]),
         pl.Series([datetime(1969, 12, 31, 23, 59, 59, 999999)]),
     ),
+    # Within the 106 days around the epoch that numpy's picosecond instants span
+    "near-epoch": (
+        datetime,
+        pd.Series([datetime(1970, 1, 1, 0, 0, 5)]),
+        pl.Series([datetime(1970, 1, 1, 0, 0, 5)]),
+    ),
 }
 
 
@@ -184,6 +190,17 @@ def test_instants_cannot_be_compared_with_durations(bound: Any) -> None:
         pytest.param("datetime-ns", Ge(datetime64("2300-01-01")), "invalid", id="ns-beyond-ge"),
         pytest.param("datetime", Le(datetime64("2300-01-01")), "valid", id="beyond-ns-range"),
         pytest.param("datetime", Ge(datetime64("1500-01-01")), "valid", id="before-ns-range"),
+        # Finer than nanoseconds, which pandas misreads or refuses unless rounded first
+        pytest.param("timedelta", Le(timedelta64(10**6, "ps")), "valid", id="ps-duration"),
+        pytest.param("timedelta", Lt(timedelta64(10**6, "ps")), "invalid", id="ps-duration-lt"),
+        pytest.param("timedelta", Le(timedelta64(10**6 - 1, "ps")), "invalid", id="ps-below"),
+        pytest.param("timedelta", Ge(timedelta64(10**9 - 1, "fs")), "valid", id="fs-duration"),
+        pytest.param("timedelta", Le(timedelta64(-1, "as")), "invalid", id="as-duration"),
+        pytest.param("near-epoch", Ge(datetime64(5 * 10**12, "ps")), "valid", id="ps-instant"),
+        pytest.param("near-epoch", Gt(datetime64(5 * 10**12, "ps")), "invalid", id="ps-gt"),
+        pytest.param(
+            "near-epoch", Le(datetime64(5 * 10**12 - 1, "ps")), "invalid", id="ps-instant-le"
+        ),
     ],
 )
 def test_numpy_temporal_bounds_compare_exactly_with_temporal_columns(
@@ -195,7 +212,6 @@ def test_numpy_temporal_bounds_compare_exactly_with_temporal_columns(
 @pytest.mark.parametrize(
     "bound",
     [
-        pytest.param(Le(timedelta64("NaT", "ns")), id="nat"),
         pytest.param(Le(timedelta64(1, "M")), id="months"),
     ],
 )

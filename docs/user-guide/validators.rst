@@ -76,6 +76,14 @@ Validate one-sided numeric or temporal bounds. Use these instead of ``Range(0, f
    they are finer than the column's time unit. Both backends decide this the same way. In pavise
    0.4.0 and earlier they did not (`#176 <https://github.com/kitagry/pavise/issues/176>`_).
 
+   A NaN, NaT, NA or ``None`` bound (``float("nan")``, ``Decimal("NaN")``,
+   ``np.datetime64("NaT")``, ``pd.NaT``, ``pd.NA``, ...) compares with no value, so it bounds
+   nothing and is almost certainly a mistake. Creating the validator raises ``ValueError``, for
+   example ``ValueError: Ge bound nan bounds nothing: NaN, NaT, NA and None compare with no
+   value``. In pavise
+   0.4.0 and earlier such a bound was accepted, and the backends read it differently
+   (`#175 <https://github.com/kitagry/pavise/issues/175>`_).
+
 .. example-setup
 
    df = pd.DataFrame({"price": [9.5], "quantity": [2], "discount": [0.1], "percentage": [None]})
