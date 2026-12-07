@@ -321,7 +321,8 @@ def _physical_in_values(dtype: "pl.DataType", values: Any) -> list[int] | None:
     integers fixes this across polars versions, whose is_in decides it differently: polars 1.0
     reads a naive value as UTC on a tz-aware column, misses values of another time unit, and
     wraps values outside the column's range around to other dates, while later versions refuse
-    all three; is_in with a Series of the column's dtype is deprecated since polars 1.28.
+    all three. is_in with a Series of the column's dtype, which would keep the unit, is
+    deprecated in later versions: https://github.com/pola-rs/polars/issues/22149
     """
     if dtype != pl.Datetime:
         return None
