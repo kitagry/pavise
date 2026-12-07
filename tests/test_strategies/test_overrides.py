@@ -138,8 +138,6 @@ def test_an_override_once_accepted_is_not_blamed_for_an_unlucky_example(backend:
         RareCodeSchema,
         backend,
         overrides={"code": st.integers(1, 10**6)},
-        # polars fails on Custom over an empty column: https://github.com/kitagry/pavise/issues/148
-        min_rows=1,
     )
 
     @settings(

@@ -299,6 +299,119 @@ def test_custom_validator_rejects_invalid_values():
         DataFrame[CustomValidatorSchema](df)
 
 
+class Recorder:
+    """A Custom function that records the values it is given and accepts all but -1."""
+
+    def __init__(self) -> None:
+        self.seen: list[Any] = []
+
+    def __call__(self, value: Any) -> bool:
+        self.seen.append(value)
+        return value != -1
+
+
+@pytest.mark.parametrize(
+    "kind, series",
+    [
+        (int, pl.Series([1, None, 3], dtype=pl.Int64)),
+        (float, pl.Series([1.5, None, 3.5], dtype=pl.Float64)),
+        (str, pl.Series(["a", None, "c"], dtype=pl.String)),
+        (datetime, pl.Series([datetime(2024, 1, 1), None], dtype=pl.Datetime)),
+    ],
+)
+def test_custom_is_not_called_on_nulls_in_an_optional_column(kind: type, series: pl.Series):
+    recorder = Recorder()
+
+    class Schema(Protocol):
+        x: Annotated[kind | None, Custom(recorder, "rejected")]  # type: ignore[valid-type]
+
+    DataFrame[Schema](pl.DataFrame({"x": series}))
+
+    assert recorder.seen == series.drop_nulls().to_list()
+
+
+def test_custom_rejects_a_value_next_to_nulls_and_reports_its_row():
+    def is_positive_str(value: Any) -> bool:
+        return value.startswith("+")
+
+    class Schema(Protocol):
+        s: Annotated[str | None, Custom(is_positive_str, "must start with +")]
+
+    df = pl.DataFrame({"s": ["+1", None, "-2", None]})
+
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[Schema](df)
+    assert str(exc_info.value) == (
+        "Column 's': must start with +\n\n"
+        "Sample invalid values (showing first 1 of 1):\n  Row 2: '-2'"
+    )
+
+
+@pytest.mark.parametrize(
+    "series",
+    [
+        pl.Series([], dtype=pl.Int64),
+        pl.Series([None, None], dtype=pl.Int64),
+        pl.Series([None, None], dtype=pl.Null),
+    ],
+)
+def test_custom_passes_an_empty_or_all_null_optional_column(series: pl.Series):
+    def never(value: Any) -> bool:
+        return False
+
+    class Schema(Protocol):
+        x: Annotated[int | None, Custom(never, "never valid")]
+
+    DataFrame[Schema](pl.DataFrame({"x": series}))
+
+
+def test_custom_on_an_empty_or_all_null_lazyframe_column_passes():
+    def never(value: Any) -> bool:
+        return False
+
+    class Schema(Protocol):
+        x: Annotated[int | None, Custom(never, "never valid")]
+
+    LazyFrame[Schema](pl.LazyFrame({"x": pl.Series([None, None], dtype=pl.Int64)})).collect()
+
+
+@pytest.mark.parametrize("values", [[2**53 + 1], [2**53 + 1, None], [None, 2**53 + 1]])
+def test_custom_gets_python_ints_from_an_int64_column_with_or_without_nulls(
+    values: list[Any],
+):
+    recorder = Recorder()
+
+    class Schema(Protocol):
+        x: Annotated[int | None, Custom(recorder, "rejected")]
+
+    DataFrame[Schema](pl.DataFrame({"x": pl.Series(values, dtype=pl.Int64)}))
+
+    assert recorder.seen == [2**53 + 1]
+    assert [type(v) for v in recorder.seen] == [int]
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(lambda v: None, id="None"),
+        pytest.param(lambda v: v - v, id="falsy int"),
+    ],
+)
+def test_custom_treats_a_falsy_result_as_a_rejection(func: Any):
+    class Schema(Protocol):
+        x: Annotated[int | None, Custom(func, "rejected")]
+
+    with pytest.raises(ValidationError, match="rejected"):
+        DataFrame[Schema](pl.DataFrame({"x": pl.Series([1, None], dtype=pl.Int64)}))
+
+
+def test_custom_accepts_a_truthy_result_that_is_not_a_bool():
+    class Schema(Protocol):
+        x: Annotated[int | None, Custom(lambda v: v, "rejected")]
+
+    DataFrame[Schema](pl.DataFrame({"x": pl.Series([1, None, 2], dtype=pl.Int64)}))
+
+
 class GeSchema(Protocol):
     score: Annotated[int, Ge(0)]
 

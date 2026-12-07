@@ -26,17 +26,12 @@ def is_even(value: Any) -> bool:
     return value % 2 == 0
 
 
-def is_null_or_even(value: Any) -> bool:
-    # pandas passes nulls to Custom, as pd.NA: https://github.com/kitagry/pavise/issues/145
-    return bool(pd.isna(value)) or value % 2 == 0
-
-
 class CustomSchema(Protocol):
     even: Annotated[int, Custom(is_even, "must be even")]
     # The backend passes its own value type: pandas a Timestamp, polars a datetime
     weekday: Annotated[datetime, Custom(lambda d: d.weekday() < 5, "must be a weekday")]
     word: Annotated[str, Custom(lambda s: s.isascii(), "must be ASCII")]
-    maybe_even: Annotated[int | None, Custom(is_null_or_even, "must be even")]
+    maybe_even: Annotated[int | None, Custom(is_even, "must be even")]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -74,20 +69,7 @@ class EvenSlotSchema(Protocol):
     slot: Annotated[int, Unique(), Range(1, 10), Custom(is_even, "must be even")]
 
 
-@pytest.mark.parametrize(
-    "backend",
-    [
-        "pandas",
-        pytest.param(
-            "polars",
-            marks=pytest.mark.xfail(
-                reason="polars fails on Custom over an empty column: "
-                "https://github.com/kitagry/pavise/issues/148",
-                strict=True,
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_unique_columns_count_only_the_values_custom_accepts(backend: Backend):
     strategy = dataframes(EvenSlotSchema, backend, max_rows=100)
     quick = settings(database=None, max_examples=200)

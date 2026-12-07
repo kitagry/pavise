@@ -147,6 +147,8 @@ class Custom:
     """Validate using a custom validation function.
 
     The function should accept a single value and return True if valid, False otherwise.
+    It is only given the non-null values, as the Python values of the column's dtype: nulls
+    in an Optional column are not checked.
 
     Example:
         def is_positive(value) -> bool:

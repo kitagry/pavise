@@ -119,7 +119,7 @@ def find_violation(
             with_length,
         )
     elif isinstance(validator, Custom):
-        violation = Violation(~series.apply(validator.func), validator.message)
+        violation = Violation(_custom_rejects(series, validator.func), validator.message)
     else:
         raise ValidationError(f"Unknown validator type: {type(validator)}")
 
@@ -133,6 +133,18 @@ def find_violation(
 
 def _str_len(series: pd.Series, str_len: Callable[[], pd.Series] | None) -> pd.Series:
     return series.str.len() if str_len is None else str_len()
+
+
+def _custom_rejects(series: "pd.Series", func: Callable[[Any], bool]) -> "pd.Series":
+    """Where func rejects a value; nulls are left to the optional check, as on polars."""
+    present = series.notna().to_numpy()
+    rejects = np.zeros(len(series), dtype=bool)
+    if present.any():
+        # Applied to the non-null values only, a masked Int64 array is not cast to float64 on
+        # pandas 2, so func gets the column's own Python values on every pandas version
+        accepted = series.iloc[present].apply(func)
+        rejects[present] = [not ok for ok in accepted]
+    return pd.Series(rejects, index=series.index)
 
 
 def get_invalid_samples(

@@ -27,10 +27,9 @@ ORDERED_VALUES: dict[type, st.SearchStrategy[Any]] = {
 REGEXES = [r"[a-z]{0,8}", r"[A-Z]{2}-\d{3}", r"(foo|bar)+", r"\w*@\w+\.com"]
 
 
-def is_null_or_lucky(value: Any) -> bool:
+def is_lucky(value: Any) -> bool:
     """Rejects about a third of the values, of any type."""
-    # pandas passes nulls to Custom: https://github.com/kitagry/pavise/issues/145
-    return bool(pd.isna(value)) or hash(value) % 3 != 0
+    return hash(value) % 3 != 0
 
 
 # Dtypes that can stand for each Python type, written as classes so that they take "| None"
@@ -97,16 +96,11 @@ def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
             dtypes = [dtype for dtype in dtypes if dtype is not pl.Categorical]
     if dtypes and draw(st.booleans()):
         base = draw(st.sampled_from(dtypes))
-    # polars fails on Custom over an empty or all-null column:
-    # https://github.com/kitagry/pavise/issues/148
-    custom = backend == "pandas" and draw(st.booleans())
-    if custom:
-        validators.append(Custom(is_null_or_lucky, "unlucky"))
+    if draw(st.booleans()):
+        validators.append(Custom(is_lucky, "unlucky"))
     if draw(st.booleans()):
         validators.append(Unique())
-    # pandas 2 passes the values of an Optional int column with nulls to Custom as floats:
-    # https://github.com/kitagry/pavise/issues/149
-    if not (custom and base is int) and draw(st.booleans()):
+    if draw(st.booleans()):
         base = base | None
     return Annotated[(base, *validators)] if validators else base
 
