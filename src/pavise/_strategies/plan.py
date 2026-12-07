@@ -19,10 +19,12 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, get_args, get_origin
 
+import numpy as np
 from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._annotations import SchemaColumn, dataframe_columns
+from pavise._strategies.dtypes import dtype_label, dtype_spec
 from pavise.checks import DataFrameCheck, get_dataframe_checks
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
@@ -78,6 +80,12 @@ class ColumnPlan:
     ``pool``, when set, is the hypothesis strategy that values are drawn from instead of being
     generated with numpy: an override, or the column's Regex. ``missing_ok`` columns
     (``NotRequiredColumn``) may be left out of the DataFrame.
+
+    ``dtype``, when set, is the pandas or polars dtype the column is annotated with: values are
+    generated as for ``kind`` and the column is then given that dtype, in ``time_zone`` if set.
+    ``float32`` columns hold only single-precision values, and temporal columns only multiples
+    of ``step`` (a dtype in milliseconds or seconds). ``index_level`` is set for the levels of a
+    pandas index (one level unless ``multi_index``), which is named ``label``.
     """
 
     name: str
@@ -94,6 +102,13 @@ class ColumnPlan:
     checks: tuple[Any, ...] = ()
     pool: st.SearchStrategy[Any] | None = None
     missing_ok: bool = False
+    dtype: Any = None
+    float32: bool = False
+    time_zone: str | None = None
+    step: int = 1
+    index_level: int | None = None
+    multi_index: bool = False
+    label: Any = None
 
 
 @dataclass(frozen=True)
@@ -114,16 +129,19 @@ class FramePlan:
 
 
 def plan_frame(
-    schema: type, overrides: Mapping[str, st.SearchStrategy[Any]] | None = None
+    schema: type,
+    overrides: Mapping[str, st.SearchStrategy[Any]] | None = None,
+    backend: str = "pandas",
 ) -> FramePlan:
-    """Plan ``schema``, rejecting what cannot be generated."""
-    plans = plan_columns(schema, overrides)
+    """Plan ``schema`` for ``backend``, rejecting what cannot be generated."""
+    plans = plan_columns(schema, overrides, backend)
     keys: list[tuple[str, ...]] = []
     checks: list[DataFrameCheck] = []
     for check in get_dataframe_checks(schema):
         if isinstance(check, DataFrameCheck):
             checks.append(check)
         elif len(check.columns) == 1:
+            _reject_single_precision_key(plans, check.columns)
             plans = [
                 replace(plan, unique=True) if plan.name == check.columns[0] else plan
                 for plan in plans
@@ -132,11 +150,25 @@ def plan_frame(
             keys.append(check.columns)
     unique = {plan.name for plan in plans if plan.unique}
     keys = [key for key in dict.fromkeys(keys) if not unique & set(key)]
+    for key in keys:
+        _reject_single_precision_key(plans, key)
     return FramePlan(tuple(plans), tuple(keys), tuple(checks))
 
 
+def _reject_single_precision_key(plans: list[ColumnPlan], key: tuple[str, ...]) -> None:
+    for plan in plans:
+        if plan.name in key and plan.float32:
+            # Distinct values can be equal once rounded to single precision
+            raise InvalidArgument(
+                f"UniqueKeys {list(key)} over the single-precision column {plan.name!r} "
+                "cannot be generated yet"
+            )
+
+
 def plan_columns(
-    schema: type, overrides: Mapping[str, st.SearchStrategy[Any]] | None = None
+    schema: type,
+    overrides: Mapping[str, st.SearchStrategy[Any]] | None = None,
+    backend: str = "pandas",
 ) -> list[ColumnPlan]:
     """Plan every column of ``schema``, rejecting what cannot be generated.
 
@@ -154,7 +186,10 @@ def plan_columns(
     plans = []
     for name, column in columns.items():
         try:
-            plans.append(_plan_column(name, column, overrides.get(name)))
+            if name == INDEX and backend == "pandas":
+                plans.extend(_plan_index(column, overrides.get(name)))
+            else:
+                plans.append(_plan_column(name, column, overrides.get(name), backend))
         except InvalidArgument as e:
             # Only a type or validator pavise cannot generate is worth pointing overrides at,
             # not bounds that leave no value
@@ -174,11 +209,61 @@ def _unsupported(name: str, what: str) -> InvalidArgument:
     return InvalidArgument(f"column {name!r}: {what} {_UNSUPPORTED}")
 
 
+# The schema attribute of the pandas index; polars has no index and validates it as a column
+INDEX = "__index__"
+
+
+def _plan_index(column: SchemaColumn, override: st.SearchStrategy[Any] | None) -> list[ColumnPlan]:
+    """Plan the levels of the pandas index, as pavise validates them."""
+    from pavise._pandas.validation import _extract_index_name_type_and_validators
+
+    if column.missing_ok:
+        raise InvalidArgument(
+            f"column {INDEX!r}: an index that is a NotRequiredColumn cannot be generated, as "
+            "pavise rejects it: the index always exists"
+        )
+    base_type, label, validators, nullable = _extract_index_name_type_and_validators(
+        column.annotation
+    )
+    multi = get_origin(base_type) is tuple
+    levels = get_args(base_type) if multi else (base_type,)
+    if multi and label is not None and not (isinstance(label, tuple) and len(label) == len(levels)):
+        # pavise rejects a MultiIndex whose names do not match the levels one by one
+        raise InvalidArgument(
+            f"column {INDEX!r}: a MultiIndex of {len(levels)} levels needs a tuple of "
+            f"{len(levels)} names, got {label!r}"
+        )
+    if multi and override is not None:
+        raise InvalidArgument(
+            f"column {INDEX!r}: overrides cannot supply the values of a MultiIndex"
+        )
+    plans = []
+    for level, level_type in enumerate(levels):
+        # pavise validates the index against Python types only
+        if KINDS.get(level_type) is None:
+            raise _unsupported(INDEX, f"{_type_name(level_type)} index")
+        level_column = SchemaColumn(
+            level_type, False, level_type, tuple(validators), nullable, nested=False
+        )
+        plan = _plan_column(INDEX, level_column, override, "pandas")
+        plans.append(
+            replace(
+                plan,
+                name=f"{INDEX}[{level}]" if multi else INDEX,
+                index_level=level,
+                multi_index=multi,
+                label=label[level] if multi and label is not None else label,
+            )
+        )
+    return plans
+
+
 def _plan_column(
-    name: str, column: SchemaColumn, override: st.SearchStrategy[Any] | None = None
+    name: str,
+    column: SchemaColumn,
+    override: st.SearchStrategy[Any] | None = None,
+    backend: str = "pandas",
 ) -> ColumnPlan:
-    if name == "__index__":
-        raise _unsupported(name, "the index")
     base_type = column.base_type
     if column.nested:
         raise _unsupported(name, f"{_type_name(base_type)} columns")
@@ -197,11 +282,16 @@ def _plan_column(
         if len(value_types) != 1 or next(iter(value_types)) not in KINDS:
             raise _unsupported(name, f"{_type_name(base_type)} with values of mixed types")
         base_type = next(iter(value_types))
-    kind = KINDS.get(base_type)
+    spec = dtype_spec(name, base_type, backend)
+    kind = spec.kind if spec is not None else KINDS.get(base_type)
     if kind is None:
         raise _unsupported(name, f"{_type_name(base_type)} columns")
+    if spec is not None and spec.choices is not None:
+        literal = spec.choices
 
     low, high = _DEFAULT_RANGES.get(kind, (0, 0))
+    if spec is not None and spec.low is not None and spec.high is not None:
+        low, high = max(low, spec.low), min(high, spec.high)
     min_len, max_len = 0, None
     unique = False
     allowed: list[Any] | None = None
@@ -217,6 +307,12 @@ def _plan_column(
             if kind not in _DEFAULT_RANGES:
                 raise InvalidArgument(
                     f"column {name!r}: {validator_name} cannot be used on a {kind} column"
+                )
+            if spec is not None and spec.choices is not None:
+                # pavise does not compare categoricals with bounds
+                raise InvalidArgument(
+                    f"column {name!r}: {validator_name} cannot be used on a "
+                    f"{dtype_label(base_type)} column"
                 )
             for bound, is_low, strict in _bounds(validator):
                 converted = _convert_bound(name, kind, validator_name, bound, is_low, strict)
@@ -255,12 +351,43 @@ def _plan_column(
                 "strategy for values it accepts"
             ) from None
         pool = st.from_regex(pattern, fullmatch=True)
-    plan = ColumnPlan(name, kind, nullable, unique, low, high, min_len, max_len)
+    if spec is not None and spec.float32:
+        if unique:
+            raise InvalidArgument(
+                f"column {name!r}: Unique on a {dtype_label(base_type)} column cannot be "
+                "generated yet"
+            )
+        low, high = _float32_within(low, high)
+    if spec is not None and spec.no_string_validators:
+        for validator in column.validators:
+            if isinstance(validator, (MinLen, MaxLen, Regex)):
+                raise InvalidArgument(
+                    f"column {name!r}: {type(validator).__name__} on a "
+                    f"{dtype_label(base_type)} column cannot be generated, as pavise cannot "
+                    "validate it yet: https://github.com/kitagry/pavise/issues/152"
+                )
+    if spec is not None and spec.time_zone is not None:
+        for validator in column.validators:
+            if isinstance(validator, (Range, Ge, Gt, Le, Lt, In)):
+                raise InvalidArgument(
+                    f"column {name!r}: {type(validator).__name__} on a "
+                    f"{dtype_label(base_type)} column cannot be generated yet"
+                )
+    step = 1 if spec is None else spec.step
+    if step > 1:
+        # Values are generated in microseconds; a coarser dtype would truncate them, breaking
+        # bounds and making distinct values equal, so only its multiples are generated
+        low, high = -(-int(low) // step) * step, int(high) // step * step
+    plan = ColumnPlan(name, kind, nullable, unique, low, high, min_len, max_len, step=step)
     extra = {
         "validators": tuple(column.validators),
         "checks": tuple(checks),
         "pool": pool,
         "missing_ok": column.missing_ok,
+        "dtype": None if spec is None else spec.dtype,
+        "float32": spec is not None and spec.float32,
+        "time_zone": None if spec is None else spec.time_zone,
+        "step": step,
     }
     if literal is not None or allowed is not None:
         candidates = literal if literal is not None else allowed
@@ -271,7 +398,10 @@ def _plan_column(
             dict.fromkeys(
                 converted
                 for v in candidates
-                if (converted := _convert_choice(kind, v)) is not None and within(plan, converted)
+                if (converted := _convert_choice(kind, v)) is not None
+                and within(plan, converted)
+                # A single-precision column cannot hold values that round in single precision
+                and not (extra["float32"] and _float32(converted) != converted)
             )
         )
         if not choices:
@@ -300,6 +430,31 @@ def no_value(name: str) -> InvalidArgument:
     return InvalidArgument(
         f"column {name!r}: no value satisfies its validators within the values pavise generates"
     )
+
+
+def _float32(value: float) -> float:
+    # Values beyond single precision become infinities, without numpy warning of the overflow
+    with np.errstate(over="ignore", under="ignore"):
+        return float(np.float32(value))
+
+
+def _float32_within(low: float, high: float) -> tuple[float, float]:
+    """The bounds narrowed to single-precision values, so that rounding a value between them to
+    single precision stays between them.
+
+    polars compares a single-precision column with its bounds rounded to single precision, and a
+    strict bound rounded onto a value excludes it there. So a bound that is no single-precision
+    value is moved one step inwards from where it rounds to, whichever way that is.
+    """
+    with np.errstate(over="ignore", under="ignore"):
+        low32, high32 = np.float32(low), np.float32(high)
+    inf = np.float32(math.inf)
+    # Compared as Python floats: numpy 2 compares a float32 with a Python float in float32
+    if float(low32) != low:
+        low32 = np.nextafter(low32, inf)
+    if float(high32) != high:
+        high32 = np.nextafter(high32, -inf)
+    return float(low32), float(high32)
 
 
 def _bounds(validator: Range | Ge | Gt | Le | Lt) -> list[tuple[Any, bool, bool]]:
@@ -397,6 +552,8 @@ def within(plan: ColumnPlan, value: Any) -> bool:
         return plan.min_len <= len(value) and (plan.max_len is None or len(value) <= plan.max_len)
     if plan.kind == "bool":
         return True
+    if plan.step > 1 and (value - plan.low) % plan.step:
+        return False
     return plan.low <= value <= plan.high
 
 
@@ -404,7 +561,7 @@ def _capacity(plan: ColumnPlan) -> float:
     if plan.kind == "bool":
         return 2
     if plan.kind in INTEGER_KINDS:
-        return plan.high - plan.low + 1
+        return (plan.high - plan.low) // plan.step + 1
     if plan.kind == "float":
         return float_ordinal(plan.high) - float_ordinal(plan.low) + 1
     if plan.max_len is None:

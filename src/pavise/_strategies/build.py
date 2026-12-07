@@ -40,7 +40,15 @@ def _pandas_series(plan: ColumnPlan, values: np.ndarray, nulls: np.ndarray | Non
         data = values.copy()
         data[nulls] = None
     # Strings come as object arrays, from which pandas infers its default string dtype
-    return pd.Series(data, name=plan.name)
+    series = pd.Series(data, name=plan.name)
+    if plan.time_zone is not None:
+        # Generated datetimes are naive, read as UTC
+        series = series.dt.tz_localize("UTC").dt.tz_convert(plan.time_zone)
+    if plan.dtype is not None:
+        # Floats beyond single precision become infinities, without numpy warning of it
+        with np.errstate(over="ignore"):
+            series = series.astype(plan.dtype)
+    return series
 
 
 def build_pandas(rows: int, columns: list[tuple[ColumnPlan, ColumnValues]]) -> Any:
@@ -49,8 +57,20 @@ def build_pandas(rows: int, columns: list[tuple[ColumnPlan, ColumnValues]]) -> A
     data = {
         plan.name: _pandas_series(plan, generated.values, generated.nulls)
         for plan, generated in columns
+        if plan.index_level is None
     }
-    return pd.DataFrame(data, index=pd.RangeIndex(rows))
+    df = pd.DataFrame(data, index=pd.RangeIndex(rows))
+    levels = [(plan, generated) for plan, generated in columns if plan.index_level is not None]
+    if levels:
+        arrays = [
+            pd.Index(_pandas_series(plan, generated.values, generated.nulls))
+            for plan, generated in levels
+        ]
+        if levels[0][0].multi_index:
+            df.index = pd.MultiIndex.from_arrays(arrays, names=[plan.label for plan, _ in levels])
+        else:
+            df.index = arrays[0].rename(levels[0][0].label)
+    return df
 
 
 def reject_pandas(plan: ColumnPlan, values: np.ndarray) -> tuple[np.ndarray, str]:
@@ -67,6 +87,11 @@ def _polars_series(plan: ColumnPlan, values: np.ndarray, nulls: np.ndarray | Non
     series = pl.Series(plan.name, values, dtype=dtype)
     if nulls is not None and nulls.any():
         series = series.scatter(np.flatnonzero(nulls), None)
+    if plan.time_zone is not None:
+        # Generated datetimes are naive, read as UTC
+        series = series.dt.replace_time_zone("UTC").dt.convert_time_zone(plan.time_zone)
+    if plan.dtype is not None:
+        series = series.cast(plan.dtype)
     return series
 
 

@@ -49,7 +49,8 @@ Import ``dataframes`` from the module of your backend, ``pavise.strategies.panda
 Each drawn DataFrame is a validated ``DataFrame[UserSchema]``, so it can be passed to typed
 functions as is. The values follow the schema:
 
-- every column has its declared type, with pandas' or polars' default dtype for it
+- every column has its declared type, with pandas' or polars' default dtype for it, or the
+  dtype it is annotated with (see `The Index and Dtypes`_)
 - ``Optional`` columns get nulls: in none, some, half or all of the rows
 - ``Literal`` and ``In`` values are picked from the allowed values
 - ``Range``, ``Ge``, ``Gt``, ``Le`` and ``Lt`` bound numbers, datetimes, dates and timedeltas
@@ -199,6 +200,68 @@ random integers to be equal. So does a check that depends on the columns it cann
 ``overrides`` with values that meet it, or columns whose bounds already make most rows pass,
 help there.
 
+The Index and Dtypes
+--------------------
+
+With pandas, ``__index__`` is generated like a column and set as the index, with the name and
+validators of its annotation. ``tuple[...]`` makes a MultiIndex with one level per type, and the
+validators apply to every level, as when pavise validates:
+
+.. code-block:: python
+
+   from pavise.validators import Ge
+
+
+   class SalesSchema(Protocol):
+       __index__: Annotated[tuple[str, int], ("region", "user_id")]
+       amount: Annotated[float, Ge(0)]
+
+pavise validates the index against Python types only, so a ``Literal`` or a dtype written as the
+index type is rejected. polars has no index, and pavise validates ``__index__`` as an ordinary
+column there, so the polars strategy generates it as one.
+
+A column annotated with a dtype gets values of the matching Python type, then that dtype:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Values
+     - pandas
+     - polars
+   * - integers, within the dtype's range
+     - ``Int8Dtype`` to ``Int64Dtype``, ``UInt8Dtype`` to ``UInt64Dtype``
+     - ``Int8`` to ``Int64``, ``UInt8`` to ``UInt64``
+   * - floats
+     - ``Float32Dtype``, ``Float64Dtype``
+     - ``Float32``, ``Float64``
+   * - booleans
+     - ``BooleanDtype``
+     - ``Boolean``
+   * - strings
+     - ``StringDtype``
+     - ``String``, ``Categorical``
+   * - the categories
+     - ``CategoricalDtype([...])``
+     - ``Enum([...])``
+   * - datetimes
+     - ``DatetimeTZDtype(unit, tz)``
+     - ``Datetime``
+   * - dates and timedeltas
+     - none
+     - ``Date``, ``Duration``
+
+A dtype can be written as the class (``pd.Int8Dtype``, ``pl.Datetime``) or as an instance
+(``pd.StringDtype("pyarrow")``, ``pl.Datetime("ms", "UTC")``); before Python 3.11,
+``Annotated`` takes only the class. Unsigned 64-bit integers are
+generated up to 2\ :sup:`63` - 1. Other dtypes are rejected, and so are:
+
+- ``Unique`` or a unique key over a single-precision column (``Float32Dtype``, ``Float32``),
+  whose distinct values can be equal once rounded
+- ``Range``, ``Ge``, ``Gt``, ``Le``, ``Lt`` and ``In`` on a datetime column with a time zone
+  (``overrides`` for such a column may give aware datetimes, or naive ones read as UTC)
+- ``MinLen``, ``MaxLen`` and ``Regex`` on a polars ``Categorical`` or ``Enum`` column, which
+  pavise cannot validate yet (`#152 <https://github.com/kitagry/pavise/issues/152>`_)
+
 Speed and Shrinking
 -------------------
 
@@ -222,9 +285,8 @@ Limitations
 Some schemas cannot be generated yet. ``dataframes`` raises
 ``hypothesis.errors.InvalidArgument`` for them when it is called, before any test runs:
 
-- the pandas index (``__index__``)
-- list and struct columns, unions such as ``int | str``, ``Any``, and pandas or polars dtypes
-  written as the column type
+- list and struct columns, unions such as ``int | str``, ``Any``, and dtypes that are not in
+  the table of `The Index and Dtypes`_
 - validators that leave no value, such as ``Annotated[int, Range(5, 1)]``
 
 .. example-raises: InvalidArgument
