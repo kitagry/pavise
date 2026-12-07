@@ -184,7 +184,9 @@ Unique keys (``UniqueKeys`` and ``@unique``) and DataFrame checks (``Checked`` a
   second key's combinations.
 - A check returning a boolean Series (or, with polars, an expression) gets new values for every
   column of the rows it rejects, except ``Unique`` columns and the columns of a key with no
-  more than 65,536 combinations, which would then repeat values.
+  more than 65,536 combinations, which would then repeat values. A key with a column in
+  ``overrides`` or with a ``Regex`` holds 32 times as many rows as its other columns allow at
+  most, and its rows are drawn again from the pool.
   A check that only looks at each row on its own still lets fewer rows keep the first rows of
   a larger DataFrame.
 - A check returning one bool cannot tell which rows to change, so the whole DataFrame is

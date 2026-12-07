@@ -1,7 +1,8 @@
 """The hypothesis strategy, which draws only a few settings and generates the columns with numpy.
 
-hypothesis draws the row count, a seed, and per column a null rate and whether to mix in edge
-values. All of them shrink towards something simpler: fewer rows, no nulls, no edge values.
+hypothesis draws the row count, a seed, and per column a null rate, whether to mix in edge
+values and, for a NotRequiredColumn, whether to leave it out. All of them shrink towards
+something simpler: fewer rows, no nulls, no edge values, every column present.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._strategies.build import describe, reject_pandas, reject_polars
-from pavise._strategies.frame import ColumnSettings, build_frame, key_capacity
+from pavise._strategies.frame import MAX_POOL_SIZE, ColumnSettings, build_frame, key_capacity
 from pavise._strategies.generate import (
     ENUMERATE_LIMIT,
     Reject,
@@ -39,11 +40,12 @@ Backend = Literal["pandas", "polars"]
 DEFAULT_MAX_ROWS = 1_000
 # The first is where shrinking ends up
 NULL_RATES = (0.0, 0.1, 0.5, 1.0)
+# Rates leaving both nulls and values in a column
+SOME_NULL_RATES = tuple(rate for rate in NULL_RATES if 0 < rate < 1)
 BACKENDS = ("pandas", "polars")
 _REJECTS: dict[str, Reject] = {"pandas": reject_pandas, "polars": reject_polars}
 # hypothesis draws a few hundred values per example at most, and slowly near that
 UNIQUE_POOL_LIMIT = 100
-MAX_POOL_SIZE = 32
 # Pools drawn again within one example before giving up on it
 POOL_ATTEMPTS = 10
 # Distinct values a strategy must have given in one example, all rejected and none ever accepted
@@ -63,9 +65,9 @@ def dataframes(
 ) -> st.SearchStrategy[Any]:
     """A strategy for validated DataFrames of ``schema`` with ``min_rows`` to ``max_rows`` rows.
 
-    A column with ``Unique()`` holds as many rows as it has distinct values at most, so
-    ``max_rows`` is lowered to that number. ``min_rows`` above it is rejected. A polars
-    DataFrame without columns has no rows, so it is always empty.
+    A column with ``Unique()``, or a unique key, holds as many rows as it has distinct values
+    or combinations at most, so ``max_rows`` is lowered to that number. ``min_rows`` above it
+    is rejected. A polars DataFrame without columns has no rows, so it is always empty.
 
     The values of a column in ``overrides``, or with a ``Regex``, come from a pool drawn from a
     hypothesis strategy. A unique such column holds 100 rows at most.
@@ -88,13 +90,28 @@ def dataframes(
     # Columns whose pool has been accepted in some example: rejecting them later is bad luck, not
     # a bad override or Regex
     proven: set[str] = set()
+    # Nullable columns of keys that hold min_rows only with null as one of their values: drawing
+    # no nulls, or only nulls, for them would reject most examples
+    no_nulls = {plan.name: ColumnSettings(0.0, False) for plan in plans}
+    need_nulls = {
+        name
+        for key in frame.keys
+        if key_capacity(frame, key, no_nulls) < min_rows
+        for name in key
+        if frame.plan(name).nullable
+    }
 
     @st.composite
     def strategy(draw: st.DrawFn) -> Any:
         rows = draw(st.integers(min_rows, max_rows))
         seed = draw(st.integers(0, 2**32 - 1))
         drawn = [
-            (draw(st.sampled_from(NULL_RATES)) if plan.nullable else 0.0, draw(st.booleans()))
+            (
+                draw(st.sampled_from(SOME_NULL_RATES if plan.name in need_nulls else NULL_RATES))
+                if plan.nullable
+                else 0.0,
+                draw(st.booleans()),
+            )
             for plan in plans
         ]
         # Shrinks towards every column present
@@ -207,12 +224,16 @@ def _accepted_pool(plan: ColumnPlan, backend: Backend, values: list[Any]) -> np.
 def _settle(frame: FramePlan, backend: Backend) -> FramePlan:
     """Narrow down columns with few values to those their checks accept.
 
-    Unique columns then know how many rows they can hold, and choices need no drawing again.
+    Unique columns and the columns of unique keys then know how many rows they can hold, and
+    choices need no drawing again.
     """
+    in_keys = {name for key in frame.keys for name in key}
     settled = []
     for plan in frame.columns:
         few = plan.choices is not None or (
-            plan.unique and plan.kind != "str" and plan.capacity <= ENUMERATE_LIMIT
+            (plan.unique or plan.name in in_keys)
+            and plan.kind != "str"
+            and plan.capacity <= ENUMERATE_LIMIT
         )
         if plan.checks and plan.pool is None and few:
             values = all_values(plan)
@@ -265,7 +286,7 @@ def generate(
             f"a polars DataFrame with every column absent has no rows, fewer than the {rows} "
             "rows asked for"
         )
-    _row_capacity(frame, backend, rows)
+    _row_capacity(frame, backend, rows, absent)
     settings = {plan.name: ColumnSettings(null_rate, edges) for plan in frame.columns}
     for key in frame.keys:
         # The null rate decides whether null is one of a key column's values
@@ -283,11 +304,13 @@ def _check_backend(backend: str) -> None:
         raise InvalidArgument(f"backend must be one of {list(BACKENDS)}, got {backend!r}")
 
 
-def _row_capacity(frame: FramePlan, backend: Backend, min_rows: int) -> float:
+def _row_capacity(
+    frame: FramePlan, backend: Backend, min_rows: int, absent: Collection[str] = ()
+) -> float:
     """The most rows the DataFrame can hold, which must be at least ``min_rows``.
 
-    That is limited by unique columns and keys, and a polars DataFrame without columns has no
-    rows.
+    That is limited by unique columns and keys, except those with a column in ``absent``, and a
+    polars DataFrame without columns has no rows.
     """
     plans = frame.columns
     if backend == "polars" and not plans and min_rows > 0:
@@ -297,7 +320,7 @@ def _row_capacity(frame: FramePlan, backend: Backend, min_rows: int) -> float:
         )
     capacity = 0 if backend == "polars" and not plans else math.inf
     for plan in plans:
-        if not plan.unique:
+        if not plan.unique or plan.name in absent:
             continue
         if plan.capacity < min_rows:
             raise InvalidArgument(
@@ -314,11 +337,20 @@ def _row_capacity(frame: FramePlan, backend: Backend, min_rows: int) -> float:
                 )
             capacity = min(capacity, UNIQUE_POOL_LIMIT)
     for key in frame.keys:
+        if set(absent) & set(key):
+            continue
         combinations = key_capacity(frame, key)
         if combinations < min_rows:
+            pooled = [name for name in key if frame.plan(name).pool is not None]
+            note = (
+                f"; {', '.join(map(repr, pooled))} take their values from a pool of "
+                f"{MAX_POOL_SIZE} values at most"
+                if pooled
+                else ""
+            )
             raise InvalidArgument(
                 f"UniqueKeys {list(key)} has only {int(combinations)} distinct combinations, "
-                f"fewer than the {min_rows} rows asked for"
+                f"fewer than the {min_rows} rows asked for{note}"
             )
         capacity = min(capacity, combinations)
     return capacity

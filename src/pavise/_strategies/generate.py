@@ -317,17 +317,21 @@ def later_duplicates(columns: list[ColumnValues]) -> np.ndarray:
 
 
 def key_values(
-    plans: list[ColumnPlan], null_rates: list[float], rows: int, rng: np.random.Generator
+    plans: list[ColumnPlan],
+    column_values: list[np.ndarray],
+    null_rates: list[float],
+    rows: int,
+    rng: np.random.Generator,
 ) -> list[ColumnValues]:
-    """Distinct combinations of every value of ``plans``, for a unique key with few of them.
+    """Distinct combinations of ``column_values``, the distinct values of each column of
+    ``plans``, for a unique key with few of them.
 
     A nullable column with some nulls also takes null as one of its values, and one with only
     nulls takes null alone. The combinations come from a permutation of all of them, which does
     not depend on ``rows``.
     """
     options = []
-    for plan, null_rate in zip(plans, null_rates):
-        values = all_values(plan)
+    for plan, values, null_rate in zip(plans, column_values, null_rates):
         only_null = plan.nullable and null_rate >= 1
         options.append((values, 0 if only_null else len(values), plan.nullable and null_rate > 0))
     sizes = [count + null for _, count, null in options]

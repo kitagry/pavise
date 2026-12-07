@@ -111,7 +111,11 @@ def rejected_rows_pandas(df: Any, check: Any) -> np.ndarray | bool | None:
     result = check.func(df)
     if isinstance(result, (bool, np.bool_)):
         return bool(result)
-    if isinstance(result, pd.Series) and len(result) == len(df):
+    if (
+        isinstance(result, pd.Series)
+        and pd.api.types.is_bool_dtype(result)
+        and result.index.equals(df.index)
+    ):
         # Null means the check could not be evaluated for the row, which counts as passing
         return ~result.fillna(True).to_numpy(dtype=bool)
     return None
@@ -127,9 +131,11 @@ def rejected_rows_polars(df: Any, check: Any) -> np.ndarray | bool | None:
         # the whole DataFrame, and null passes
         if result.len() == 1 and len(df) != 1:
             value = result.item()
-            return True if value is None else bool(value)
-    if isinstance(result, (bool, np.bool_)):
-        return bool(result)
-    if isinstance(result, pl.Series) and len(result) == len(df):
+            if value is None:
+                return True
+            return value if isinstance(value, bool) else None
+    if isinstance(result, bool):
+        return result
+    if isinstance(result, pl.Series) and result.dtype == pl.Boolean and len(result) == len(df):
         return ~result.fill_null(True).to_numpy().astype(bool)
     return None

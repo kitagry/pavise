@@ -10,9 +10,8 @@ the whole DataFrame is generated again from another seed.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -30,6 +29,7 @@ from pavise._strategies.generate import (
     ENUMERATE_LIMIT,
     ColumnValues,
     Reject,
+    all_values,
     generate_column,
     key_values,
     later_duplicates,
@@ -44,6 +44,8 @@ _ROW_CHECKS = {"pandas": rejected_rows_pandas, "polars": rejected_rows_polars}
 MAX_REDRAWS = 200
 # DataFrames generated, each from its own seed, until checks returning one bool pass
 MAX_FRAMES = 10
+# Values drawn at most for the pool of a column that is not unique
+MAX_POOL_SIZE = 32
 
 
 @dataclass(frozen=True)
@@ -64,7 +66,7 @@ def key_capacity(
 
     Nulls count when the column may have them: when it is nullable and, with ``settings``,
     gets some; a column with nulls in every row has nulls only. A pooled column has as many
-    values as its pool, known only once it is drawn.
+    values as its pool, known only once it is drawn, and ``MAX_POOL_SIZE`` at most before.
     """
     capacity = 1.0
     for name in key:
@@ -74,12 +76,16 @@ def key_capacity(
         if pool is not None:
             values = len(np.unique(pool))
         elif plan.pool is not None:
-            return math.inf
+            values = min(values, MAX_POOL_SIZE)
         null_rate = 0.1 if settings is None else settings[name].null_rate
         if plan.nullable and null_rate >= 1:
             # Every row is null
             values = 0
-        capacity *= values + (plan.nullable and null_rate > 0)
+        options = values + (plan.nullable and null_rate > 0)
+        if options == 0:
+            # An empty pool or an all-null column: no row at all, whatever the other columns
+            return 0
+        capacity *= options
     return capacity
 
 
@@ -137,15 +143,20 @@ def _build_once(
     columns = {plan.name: generate(index, plan) for index, plan in present}
     # Columns that checks leave as they are: new values would break their uniqueness
     fixed = [plan.name for _, plan in present if plan.unique]
+    enumerated_columns = set(fixed)
     for key in keys:
-        # Enumerating a key over a column another enumeration fixed would overwrite that
+        # Enumerating a key over a column another enumeration set would overwrite that
         # column and bring back the other key's duplicates
-        if set(fixed) & set(key):
+        if enumerated_columns & set(key):
             continue
         enumerated = _enumerate_key(frame, key, rows, seed, settings)
         if enumerated is not None:
             columns.update(zip(key, enumerated))
-            fixed += [name for name in key if name not in fixed]
+            enumerated_columns.update(key)
+            # A key over a pool has few combinations only because its pool is small: checks
+            # may still draw its rows again from the pool, as they did before it was enumerated
+            if all(settings[name].pool is None for name in key):
+                fixed += [name for name in key if name not in fixed]
 
     build = _BUILDERS[backend]
     redrawable = [(index, plan) for index, plan in present if not plan.unique]
@@ -218,14 +229,25 @@ def _enumerate_key(
     Random values would keep repeating each other near the number of combinations.
     """
     plans = [frame.plan(name) for name in key]
-    if any(
-        plan.pool is not None or plan.checks or (plan.kind == "str" and plan.choices is None)
-        for plan in plans
-    ):
+    pools = [settings[plan.name].pool for plan in plans]
+    for plan, pool in zip(plans, pools):
+        if plan.pool is not None:
+            if pool is None:
+                return None
+        elif plan.checks or (plan.kind == "str" and plan.choices is None):
+            return None
+    if not 0 < key_capacity(frame, key, settings) <= ENUMERATE_LIMIT:
+        # A key with no combination has no row to fill
         return None
-    if key_capacity(frame, key, settings) > ENUMERATE_LIMIT:
-        return None
+    # A pooled column's values are its drawn pool, which its checks already accepted
     null_rates = [settings[plan.name].null_rate for plan in plans]
+    values = [
+        np.unique(pool)
+        if pool is not None
+        # A column with only nulls needs one value of its dtype to put under them
+        else all_values(replace(plan, capacity=1) if plan.nullable and rate >= 1 else plan)
+        for plan, pool, rate in zip(plans, pools, null_rates)
+    ]
     first = frame.columns.index(plans[0])
     rng = np.random.default_rng([seed, first, len(frame.columns)])
-    return key_values(plans, null_rates, rows, rng)
+    return key_values(plans, values, null_rates, rows, rng)

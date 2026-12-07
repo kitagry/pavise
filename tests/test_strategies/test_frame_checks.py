@@ -3,16 +3,20 @@
 import warnings
 from typing import Annotated, Any, Literal, Protocol
 
+import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
 from hypothesis import find, given, settings
+from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument, NoSuchExample
 
+from pavise._strategies.frame import ColumnSettings, build_frame
+from pavise._strategies.plan import plan_frame
 from pavise._strategies.strategy import Backend, dataframes, generate
 from pavise.checks import Check, Checked, Key, UniqueKeys, dataframe_check, unique
 from pavise.types import NotRequiredColumn
-from pavise.validators import Range, Unique
+from pavise.validators import Custom, Range, Regex, Unique
 
 BACKENDS: list[Backend] = ["pandas", "polars"]
 QUICK = settings(max_examples=30, database=None, deadline=None)
@@ -301,3 +305,111 @@ def test_a_polars_expression_of_one_value_regenerates_the_dataframe(seed: int):
 def test_only_columns_that_may_be_missing_can_be_left_out(backend: Backend):
     with pytest.raises(InvalidArgument, match=r"\['user_id'\]"):
         generate(ProfileSchema, backend, rows=5, seed=0, absent={"user_id"})
+
+
+class TrueKeySchema(UniqueKeys[Key[Literal["flag", "slot"]]], Protocol):
+    flag: Annotated[bool, Custom(lambda v: bool(v), "must be true")]
+    slot: Annotated[int, Range(0, 2)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unique_keys_count_only_the_values_custom_accepts(backend: Backend):
+    df = generate(TrueKeySchema, backend, rows=3, seed=0)
+
+    assert sorted(keys(df, ["flag", "slot"])) == [(True, 0), (True, 1), (True, 2)]
+    with pytest.raises(InvalidArgument, match=r"\['flag', 'slot'\].*3 distinct"):
+        dataframes(TrueKeySchema, backend, min_rows=4)
+
+
+class OverriddenKeySchema(UniqueKeys[Key[Literal["code", "flag"]]], Protocol):
+    code: int
+    flag: bool
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_key_over_a_pool_fills_every_combination(backend: Backend):
+    @settings(max_examples=200, database=None, deadline=None)
+    @given(dataframes(OverriddenKeySchema, backend, overrides={"code": st.integers(0, 31)}))
+    def unique_keys(df: Any) -> None:
+        assert len(set(keys(df, ["code", "flag"]))) == len(df)
+
+    unique_keys()
+
+
+class ThreeNullableKeySchema(UniqueKeys[Key[Literal["a", "b", "c"]]], Protocol):
+    a: bool | None
+    b: bool | None
+    c: bool | None
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_key_needing_nulls_for_min_rows_rarely_rejects(backend: Backend):
+    @QUICK
+    @given(dataframes(ThreeNullableKeySchema, backend, min_rows=20))
+    def enough_rows(df: Any) -> None:
+        assert len(df) >= 20
+
+    enough_rows()
+
+
+class OptionalKeySchema(UniqueKeys[Key[Literal["a", "b"]]], Protocol):
+    a: NotRequiredColumn[bool]
+    b: bool
+    c: int
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_key_with_a_column_left_out_does_not_limit_rows(backend: Backend):
+    df = generate(OptionalKeySchema, backend, rows=10, seed=0, absent={"a"})
+
+    assert len(df) == 10
+
+
+class PooledKeySchema(UniqueKeys[Key[Literal["n", "code"]]], Protocol):
+    n: int
+    code: Annotated[str, Regex(r"[a-z]{0,8}")]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_key_with_a_column_of_many_values_and_an_empty_pool_is_empty(backend: Backend):
+    df = find(dataframes(PooledKeySchema, backend), lambda df: len(df) == 0, settings=QUICK)
+
+    assert len(df) == 0
+
+
+class NullKeySchema(UniqueKeys[Key[Literal["zero", "maybe"]]], Protocol):
+    zero: Literal[0]
+    maybe: int | None
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_key_with_an_all_null_column_of_many_values_holds_one_row(backend: Backend):
+    df = generate(NullKeySchema, backend, rows=1, seed=0, null_rate=1.0)
+
+    assert keys(df, ["zero", "maybe"]) == [(0, None)]
+
+
+@dataframe_check(lambda df: df["code"] >= 0, name="non_negative")
+class CheckedPooledKeySchema(UniqueKeys[Key[Literal["code", "flag"]]], Protocol):
+    code: int
+    flag: bool
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_check_draws_a_key_over_a_pool_again(backend: Backend):
+    frame = plan_frame(CheckedPooledKeySchema, {"code": st.integers()})
+    column_settings = {
+        "code": ColumnSettings(0.0, False, np.array([-2, -1, 0, 1, 2])),
+        "flag": ColumnSettings(0.0, False),
+    }
+
+    df = build_frame(frame, backend, rows=6, seed=0, settings=column_settings)
+
+    assert (df["code"] >= 0).all()
+    assert len(set(keys(df, ["code", "flag"]))) == 6
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_key_over_a_pool_holds_the_largest_pool_at_most(backend: Backend):
+    with pytest.raises(InvalidArgument, match=r"\['code', 'flag'\].*64 distinct.*pool"):
+        dataframes(OverriddenKeySchema, backend, min_rows=65, overrides={"code": st.integers()})
