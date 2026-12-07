@@ -39,8 +39,10 @@ def dataframes(
     ``DataFrame[schema]``. The columns are generated in bulk with numpy, and hypothesis shrinks
     a failing example to fewer rows, no nulls and no edge values.
 
-    A column with ``Unique()`` can hold only as many rows as it has distinct values, so
-    ``max_rows`` is lowered to that number, and a ``min_rows`` above it is rejected.
+    A column with ``Unique()``, or a unique key (``UniqueKeys`` or ``@unique``), can hold only
+    as many rows as it has distinct values or combinations, so ``max_rows`` is lowered to that
+    number, and a ``min_rows`` above it is rejected. ``NotRequiredColumn`` columns are sometimes
+    left out, and rows that break a unique key or a DataFrame check are generated again.
 
     ``overrides`` maps column names to hypothesis strategies for their values. A column in it,
     or with a ``Regex`` validator, takes its values from a pool of 1 to 32 values drawn from
@@ -74,7 +76,8 @@ def dataframes(
         hypothesis.errors.InvalidArgument: if the row bounds or ``overrides`` are invalid, or
             the schema has a type or constraint that cannot be generated yet. Also raised while
             drawing, when an override gives a value of the wrong type or only values the
-            validators reject, or a ``Custom`` validator keeps rejecting generated values.
+            validators reject, or a ``Custom`` validator, a unique key or a DataFrame check
+            keeps rejecting generated values.
     """
     return _dataframes(
         cast(type, schema), "pandas", min_rows=min_rows, max_rows=max_rows, overrides=overrides

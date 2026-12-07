@@ -10,8 +10,6 @@ import pytest
 from hypothesis.errors import InvalidArgument
 
 from pavise._strategies.strategy import Backend, dataframes
-from pavise.checks import Key, UniqueKeys, dataframe_check
-from pavise.types import NotRequiredColumn
 from pavise.validators import (
     Ge,
     In,
@@ -20,10 +18,6 @@ from pavise.validators import (
     Range,
     Unique,
 )
-
-
-class NotRequiredSchema(Protocol):
-    age: NotRequiredColumn[int]
 
 
 class IndexSchema(Protocol):
@@ -57,20 +51,6 @@ class PandasDtypeSchema(Protocol):
 
 class PolarsDtypeSchema(Protocol):
     value: pl.Int32
-
-
-class Columns(Protocol):
-    a: int
-    b: int
-
-
-class KeyedSchema(Columns, UniqueKeys[Key[Literal["a", "b"]]], Protocol): ...
-
-
-@dataframe_check(lambda df: df["a"] < df["b"], name="a_below_b")
-class CheckedSchema(Protocol):
-    a: int
-    b: int
 
 
 class EmptyRangeSchema(Protocol):
@@ -137,7 +117,6 @@ class UniqueBoolSchema(Protocol):
 @pytest.mark.parametrize(
     ("schema", "message"),
     [
-        (NotRequiredSchema, r"'age'.*NotRequiredColumn"),
         (IndexSchema, r"'__index__'"),
         (ListSchema, r"'tags'.*list"),
         (StructSchema, r"'point'.*Point"),
@@ -145,8 +124,6 @@ class UniqueBoolSchema(Protocol):
         (AnySchema, r"'value'.*Any"),
         (PandasDtypeSchema, r"'value'.*Int32Dtype"),
         (PolarsDtypeSchema, r"'value'.*Int32"),
-        (KeyedSchema, r"UniqueKeys"),
-        (CheckedSchema, r"a_below_b"),
         (EmptyRangeSchema, r"'value'.*no value"),
         (EmptyFloatRangeSchema, r"'value'.*no value"),
         (NoAllowedValueSchema, r"'value'.*no value"),

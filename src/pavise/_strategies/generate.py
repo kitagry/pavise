@@ -80,16 +80,19 @@ def generate_column(
     edges: bool,
     reject: Reject,
     pool: np.ndarray | None = None,
+    redraw: int = 0,
 ) -> ColumnValues:
     """Generate ``rows`` values of column number ``index``.
 
     ``pool`` holds the accepted values drawn from ``plan.pool``: distinct and at least ``rows``
-    of them for a unique column.
+    of them for a unique column. ``redraw`` numbers the times the column's rows are generated
+    again for constraints across columns, each from streams of its own.
     """
+    again = [redraw] if redraw else []
 
     def streams(chunk: int) -> Callable[[int], Streams]:
         return lambda attempt: (
-            lambda purpose: np.random.default_rng([seed, index, chunk, purpose, attempt])
+            lambda purpose: np.random.default_rng([seed, index, chunk, purpose, attempt, *again])
         )
 
     if pool is not None:
@@ -292,3 +295,52 @@ def _unique_values(
         _, first = np.unique(values, return_index=True)
         values = values[np.sort(first)]
     return values[:n]
+
+
+def later_duplicates(columns: list[ColumnValues]) -> np.ndarray:
+    """Rows whose values in ``columns`` repeat an earlier row's, nulls being equal to nulls.
+
+    Whether a row is one depends only on the rows before it, so fewer rows keep the leading
+    rows.
+    """
+    rows = len(columns[0].values)
+    codes = np.empty((rows, len(columns)), dtype=np.int64)
+    for i, column in enumerate(columns):
+        _, codes[:, i] = np.unique(column.values, return_inverse=True)
+        if column.nulls is not None:
+            codes[column.nulls, i] = -1
+    duplicated = np.ones(rows, dtype=bool)
+    if rows:
+        _, first = np.unique(codes, axis=0, return_index=True)
+        duplicated[first] = False
+    return duplicated
+
+
+def key_values(
+    plans: list[ColumnPlan],
+    column_values: list[np.ndarray],
+    null_rates: list[float],
+    rows: int,
+    rng: np.random.Generator,
+) -> list[ColumnValues]:
+    """Distinct combinations of ``column_values``, the distinct values of each column of
+    ``plans``, for a unique key with few of them.
+
+    A nullable column with some nulls also takes null as one of its values, and one with only
+    nulls takes null alone. The combinations come from a permutation of all of them, which does
+    not depend on ``rows``.
+    """
+    options = []
+    for plan, values, null_rate in zip(plans, column_values, null_rates):
+        only_null = plan.nullable and null_rate >= 1
+        options.append((values, 0 if only_null else len(values), plan.nullable and null_rate > 0))
+    sizes = [count + null for _, count, null in options]
+    combinations = rng.permutation(math.prod(sizes))[:rows]
+    columns = []
+    for (values, count, _), size, plan in zip(options, sizes, plans):
+        combinations, picked = np.divmod(combinations, size)
+        nulls = picked == count
+        # Null rows keep a value of the column's dtype underneath
+        picked[nulls] = 0
+        columns.append(ColumnValues(values[picked], nulls if plan.nullable else None))
+    return columns

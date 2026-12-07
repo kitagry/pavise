@@ -101,3 +101,41 @@ def _reject(plan: ColumnPlan, series: Any, find: Any) -> tuple[np.ndarray, str]:
             rejected |= np.asarray(violation.mask, dtype=bool)
             reason = describe(validator)
     return rejected, reason
+
+
+def rejected_rows_pandas(df: Any, check: Any) -> np.ndarray | bool | None:
+    """The rows a DataFrame check rejects, whether it passes when it returns one bool, or None
+    when it returns something else, which validation reports."""
+    import pandas as pd
+
+    result = check.func(df)
+    if isinstance(result, (bool, np.bool_)):
+        return bool(result)
+    if (
+        isinstance(result, pd.Series)
+        and pd.api.types.is_bool_dtype(result)
+        and result.index.equals(df.index)
+    ):
+        # Null means the check could not be evaluated for the row, which counts as passing
+        return ~result.fillna(True).to_numpy(dtype=bool)
+    return None
+
+
+def rejected_rows_polars(df: Any, check: Any) -> np.ndarray | bool | None:
+    import polars as pl
+
+    result = check.func(df)
+    if isinstance(result, pl.Expr):
+        result = df.select(result).to_series()
+        # As validation does: an aggregation such as pl.col("a").sum() >= 0 is one value for
+        # the whole DataFrame, and null passes
+        if result.len() == 1 and len(df) != 1:
+            value = result.item()
+            if value is None:
+                return True
+            return value if isinstance(value, bool) else None
+    if isinstance(result, bool):
+        return result
+    if isinstance(result, pl.Series) and result.dtype == pl.Boolean and len(result) == len(df):
+        return ~result.fill_null(True).to_numpy().astype(bool)
+    return None
