@@ -91,6 +91,9 @@ def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
             if draw(st.booleans()):
                 validators.append(Lt(high))
         elif draw(st.booleans()):
+            if kind is date and draw(st.booleans()):
+                # In reads a naive datetime at midnight as its date on a date column
+                low = datetime.combine(low, datetime.min.time())
             validators.append(In([low, high]))
     if index:
         # pavise validates the pandas index against Python types only

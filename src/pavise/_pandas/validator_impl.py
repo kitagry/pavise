@@ -5,7 +5,7 @@ import numbers
 import operator
 import re
 from collections.abc import Callable, Iterable
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any
 
 import numpy as np
@@ -152,6 +152,18 @@ def _in_values_for(series: pd.Series, values: Iterable[Any]) -> Iterable[Any]:
         return values
     if pd.api.types.is_datetime64_any_dtype(series.dtype):
         return _timestamp_in_values(values, series.dt.unit, series.dt.tz is not None)
+    if series.dtype == object:
+        # An object column compares with ==, where no datetime equals a date, and may hold
+        # dates, datetimes or both. Read a naive midnight datetime as its date and a date as
+        # its midnight, as on datetime64 and pyarrow date columns
+        values = list(values)
+        datetimes = [v for v in values if isinstance(v, (datetime, np.datetime64))]
+        midnights = [
+            datetime.combine(v, time())
+            for v in values
+            if isinstance(v, date) and not isinstance(v, datetime)
+        ]
+        return values + _date_in_values(datetimes) + midnights
     return values
 
 
@@ -175,12 +187,11 @@ def _timestamp_in_values(values: Iterable[Any], unit: str, aware: bool) -> list[
 
 def _date_in_values(values: Iterable[Any]) -> list[date]:
     """
-    The allowed values that can equal a value of a pyarrow date column, as dates.
+    The allowed values that can equal a value of a date column, as dates.
 
-    pyarrow would cast a datetime to its date, dropping the time. A naive datetime at midnight
-    matches its date, as it does on a datetime64 column storing dates, and other datetimes
-    never match. Whether a datetime should match a date column at all is
-    https://github.com/kitagry/pavise/issues/147
+    A naive datetime at midnight is the date of that day, as on a datetime64 column storing
+    dates, and other datetimes match no date (https://github.com/kitagry/pavise/issues/147).
+    pyarrow would cast a datetime to its date, dropping the time.
     """
     dates = []
     for value in values:

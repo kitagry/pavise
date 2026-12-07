@@ -233,6 +233,24 @@ def test_a_date_allowed_in_a_datetime_column_is_generated_as_midnight(backend: B
     assert set(column(df, "at")) == {datetime(2020, 1, 1), datetime(2020, 1, 2, 12)}
 
 
+class MidnightChoicesSchema(Protocol):
+    day: Annotated[date, In([datetime(2020, 1, 1), datetime(2020, 1, 2, 12), date(2020, 1, 3)])]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_midnight_datetime_allowed_in_a_date_column_is_generated_as_its_date(
+    backend: Backend,
+):
+    """In reads a naive datetime at midnight as its date on a date column; other times never"""
+    df = generate(MidnightChoicesSchema, backend, rows=100, seed=0)
+
+    assert {_as_date(v) for v in column(df, "day")} == {date(2020, 1, 1), date(2020, 1, 3)}
+
+
+def _as_date(value: Any) -> date:
+    return value.date() if isinstance(value, datetime) else value
+
+
 class UniqueSchema(Protocol):
     id: Annotated[int, Unique()]
     name: Annotated[str, Unique(), MaxLen(3)]

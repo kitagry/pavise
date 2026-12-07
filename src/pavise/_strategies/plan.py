@@ -15,7 +15,7 @@ import re
 import struct
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Literal, get_args, get_origin
 
@@ -620,8 +620,12 @@ def convert_value(kind: Kind, value: Any) -> Any:
             else None
         )
     if kind == "date":
-        ok = isinstance(value, date) and not isinstance(value, datetime)
-        return to_days(value) if ok else None
+        if isinstance(value, datetime):
+            # In reads a naive datetime at midnight as its date on a date column, and a bound at
+            # midnight compares with the dates as that date does
+            midnight = value.tzinfo is None and value == datetime.combine(value.date(), time())
+            return to_days(value.date()) if midnight else None
+        return to_days(value) if isinstance(value, date) else None
     if kind == "timedelta":
         return value // MICROSECOND if isinstance(value, timedelta) else None
     raise AssertionError(kind)

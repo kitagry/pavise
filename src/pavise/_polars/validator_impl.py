@@ -386,6 +386,7 @@ def _find_regex(series: "pl.Series", validator: Regex, col_name: str) -> Violati
 
 _EPOCH = datetime(1970, 1, 1)
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+_INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
 _NANOS_PER_UNIT = {
     "W": 7 * 86_400 * 10**9,
     "D": 86_400 * 10**9,
@@ -410,6 +411,8 @@ def _physical_in_values(dtype: "pl.DataType", values: Any) -> list[int] | None:
     all three. is_in with a Series of the column's dtype, which would keep the unit, is
     deprecated in later versions: https://github.com/pola-rs/polars/issues/22149
     """
+    if dtype == pl.Date:
+        return _physical_date_in_values(values)
     if dtype != pl.Datetime:
         return None
     aware = getattr(dtype, "time_zone", None) is not None
@@ -424,6 +427,30 @@ def _physical_in_values(dtype: "pl.DataType", values: Any) -> list[int] | None:
         if _INT64_MIN <= stored <= _INT64_MAX:
             physical.append(stored)
     return physical
+
+
+_NANOS_PER_DAY = _NANOS_PER_UNIT["D"]
+_EPOCH_DATE = _EPOCH.date()
+
+
+def _physical_date_in_values(values: Any) -> list[int]:
+    """
+    The allowed values of In as the days since the epoch that a Date column stores.
+
+    A naive datetime at midnight is the date of that day, as with pandas, and other datetimes
+    match no date (https://github.com/kitagry/pavise/issues/147). polars' is_in refuses a
+    datetime on a Date column.
+    """
+    days = []
+    for value in values:
+        if isinstance(value, date) and not isinstance(value, datetime):
+            days.append((value - _EPOCH_DATE).days)
+            continue
+        nanos = _epoch_nanos(value, aware=False)
+        if nanos is not None and nanos % _NANOS_PER_DAY == 0:
+            days.append(nanos // _NANOS_PER_DAY)
+    # Date stores days as Int32, so is_in refuses a value it cannot hold
+    return [day for day in days if _INT32_MIN <= day <= _INT32_MAX]
 
 
 def _epoch_nanos(value: Any, aware: bool) -> int | None:
