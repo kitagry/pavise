@@ -247,6 +247,40 @@ def test_a_midnight_datetime_allowed_in_a_date_column_is_generated_as_its_date(
     assert {_as_date(v) for v in column(df, "day")} == {date(2020, 1, 1), date(2020, 1, 3)}
 
 
+class Datetime64ChoicesSchema(Protocol):
+    day: Annotated[
+        date,
+        In(
+            [
+                np.datetime64("2020-01-01"),
+                np.datetime64("2020-01-02T00:00:00.000"),
+                np.datetime64("2020-01-03T12:00"),
+            ]
+        ),
+    ]
+    at: Annotated[
+        datetime,
+        In(
+            [
+                np.datetime64("2020-01-01"),
+                np.datetime64("2020-01-02T12:30:00.123456"),
+                # Finer than the microseconds values are generated in
+                np.datetime64("2020-01-03T00:00:00.000000001"),
+                np.datetime64("NaT", "us"),
+            ]
+        ),
+    ]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_datetime64_values_allowed_in_date_and_datetime_columns_are_generated(backend: Backend):
+    """In reads a datetime64 as a datetime: midnight ones as their dates on a date column"""
+    df = generate(Datetime64ChoicesSchema, backend, rows=100, seed=0)
+
+    assert {_as_date(v) for v in column(df, "day")} == {date(2020, 1, 1), date(2020, 1, 2)}
+    assert set(column(df, "at")) == {datetime(2020, 1, 1), datetime(2020, 1, 2, 12, 30, 0, 123456)}
+
+
 def _as_date(value: Any) -> date:
     return value.date() if isinstance(value, datetime) else value
 
