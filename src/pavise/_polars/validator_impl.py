@@ -235,12 +235,31 @@ def _find_duplicates(series: "pl.Series") -> Violation | None:
         if mask is None:
             return None
         return Violation(pl.Series(series.name, mask, dtype=pl.Boolean), message)
+    # polars < 2.2 equates a null struct with an all-null one in is_duplicated (and some of
+    # those releases' n_unique disagrees), while pavise counts an all-null struct as a
+    # non-null value.
+    # Comparing the flattened fields next to each level's null flags fixes the judgement
+    # whatever the polars version.
+    if series.dtype == pl.Struct:
+        frame = pl.DataFrame(_struct_columns(series, "0"))
+        if frame.n_unique() == frame.height:
+            return None
+        return Violation(frame.is_duplicated().alias(series.name), message)
     # n_unique is far cheaper than building the per-row mask, which only the error needs.
-    # For structs is_duplicated equates a null row with an all-null struct but n_unique
-    # does not, so they skip the shortcut to keep is_duplicated the only judge.
-    if series.dtype != pl.Struct and series.n_unique() == series.len():
+    if series.n_unique() == series.len():
         return None
     return Violation(series.is_duplicated(), message)
+
+
+def _struct_columns(series: "pl.Series", name: str) -> list["pl.Series"]:
+    """Flatten a struct into its leaf fields, with a null flag for every struct level."""
+    if series.dtype != pl.Struct:
+        return [series.alias(name)]
+    # Names come from the field positions, so field names cannot collide once flattened
+    columns = [series.is_null().alias(f"{name}_null")]
+    for i, field in enumerate(series.struct.fields):
+        columns.extend(_struct_columns(series.struct.field(field), f"{name}_{i}"))
+    return columns
 
 
 def _object_duplicate_mask(values: list[Any]) -> list[bool] | None:
