@@ -395,6 +395,14 @@ def _extract_index_name_type_and_validators(
     return annotation, index_name, validators, is_optional
 
 
+def _index_has_nulls(index: pd.Index) -> bool:
+    # MultiIndex.hasnans raises NotImplementedError, and a scalar index type (such as Any)
+    # can still be checked against a MultiIndex
+    if isinstance(index, pd.MultiIndex):
+        return any(index.get_level_values(i).hasnans for i in range(index.nlevels))
+    return bool(index.hasnans)
+
+
 def _check_index_type(df: pd.DataFrame, expected_type: type) -> None:
     """Check if index has the expected type and name."""
     base_type, index_name, validators, is_optional = _extract_index_name_type_and_validators(
@@ -412,6 +420,10 @@ def _check_index_type(df: pd.DataFrame, expected_type: type) -> None:
 
         if base_type not in TYPE_CHECKERS:
             raise ValidationError(f"unsupported type: {base_type}")
+
+        # Before the dtype, as for columns: an int index with nulls is float64 or Int64
+        if not is_optional and _index_has_nulls(df.index):
+            raise ValidationError("Index is non-optional but contains null values")
 
         checker = TYPE_CHECKERS[base_type]
         if not checker.dtype(df.index):
@@ -454,6 +466,12 @@ def _check_multiindex_type(
         checker = TYPE_CHECKERS[level_type]
         level_data = df.index.get_level_values(level_idx)
 
+        if not is_optional and level_data.hasnans:
+            level_name = df.index.names[level_idx]
+            named = "" if level_name is None else f" ({level_name!r})"
+            raise ValidationError(
+                f"Index level {level_idx}{named} is non-optional but contains null values"
+            )
         if not checker.dtype(level_data):
             raise ValidationError(
                 f"Index level {level_idx} expected {level_type.__name__}, got {level_data.dtype}"

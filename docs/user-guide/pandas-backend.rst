@@ -155,6 +155,39 @@ For MultiIndex, use a tuple of types with a tuple of names:
 
    validated_df = DataFrame[RegionalSalesSchema](df)
 
+Nulls in the Index
+^^^^^^^^^^^^^^^^^^
+
+As with columns, an index that is not ``Optional`` must not contain nulls (``None``, ``NaN``,
+``NaT`` or ``pd.NA``). Make the index type ``Optional`` to allow them. For a MultiIndex, make the
+whole tuple ``Optional``; every level may then contain nulls.
+
+.. example-raises: ValidationError
+
+.. code-block:: python
+
+   from typing import Optional
+
+   class Schema(Protocol):
+       __index__: float
+       value: int
+
+   class OptionalSchema(Protocol):
+       __index__: Optional[float]
+       value: int
+
+   df = pd.DataFrame({"value": [1, 2]}, index=[0.5, float("nan")])
+   DataFrame[OptionalSchema](df)  # OK
+   DataFrame[Schema](df)  # ValidationError: Index is non-optional but contains null values
+
+The error names the level of a MultiIndex, such as
+``Index level 0 ('region') is non-optional but contains null values``.
+
+.. note::
+
+   In pavise 0.3.3 and earlier, the pandas backend did not check the index for nulls, so a
+   non-``Optional`` index with nulls passed validation.
+
 Nullable Types
 --------------
 
