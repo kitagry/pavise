@@ -9,8 +9,8 @@ build:
     python: "3.12"
   jobs:
     post_install:
-      # Install both pandas and polars for complete API documentation
-      - pip install .[all,docs]
+      # Install pandas, polars and hypothesis for complete API documentation
+      - pip install .[all,hypothesis,docs]
 
 sphinx:
   configuration: docs/conf.py
@@ -22,4 +22,5 @@ python:
       path: .
       extra_requirements:
         - all
+        - hypothesis
         - docs

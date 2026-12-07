@@ -25,7 +25,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv pip install --system -e ".[all,docs]"
+          uv pip install --system -e ".[all,hypothesis,docs]"
 
       - name: Build documentation
         run: |

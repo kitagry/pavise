@@ -11,4 +11,5 @@ This section contains the complete API documentation for Pavise, automatically g
    types
    validators
    checks
+   strategies
    exceptions

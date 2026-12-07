@@ -34,6 +34,10 @@ all = [
     "pandas>=2.2.0",
     "polars>=1.0.0",
 ]
+hypothesis = [
+    "hypothesis>=6.70.0",
+    "numpy>=1.22.4",
+]
 docs = [
     "sphinx>=5.0.0",
     "sphinx-rtd-theme>=1.0.0",
@@ -47,6 +51,8 @@ dev = [
     "pandas>=2.2.0",
     "polars>=1.0.0",
     "pyarrow>=10.0.0",
+    "hypothesis>=6.70.0",
+    "numpy>=1.22.4",
     "sphinx>=5.0.0",
     "sphinx-rtd-theme>=1.0.0",
 ]
