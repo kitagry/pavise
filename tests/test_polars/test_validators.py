@@ -390,6 +390,28 @@ def test_custom_gets_python_ints_from_an_int64_column_with_or_without_nulls(
     assert [type(v) for v in recorder.seen] == [int]
 
 
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(lambda v: None, id="None"),
+        pytest.param(lambda v: v - v, id="falsy int"),
+    ],
+)
+def test_custom_treats_a_falsy_result_as_a_rejection(func: Any):
+    class Schema(Protocol):
+        x: Annotated[int | None, Custom(func, "rejected")]
+
+    with pytest.raises(ValidationError, match="rejected"):
+        DataFrame[Schema](pl.DataFrame({"x": pl.Series([1, None], dtype=pl.Int64)}))
+
+
+def test_custom_accepts_a_truthy_result_that_is_not_a_bool():
+    class Schema(Protocol):
+        x: Annotated[int | None, Custom(lambda v: v, "rejected")]
+
+    DataFrame[Schema](pl.DataFrame({"x": pl.Series([1, None, 2], dtype=pl.Int64)}))
+
+
 class GeSchema(Protocol):
     score: Annotated[int, Ge(0)]
 
