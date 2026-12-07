@@ -575,46 +575,33 @@ def test_overrides_of_a_time_zone_column_take_aware_datetimes():
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
-    ("bounds", "allowed"),
+    ("bound", "rounded"),
     [
-        # numpy < 2 compares single-precision values with bounds beyond them in double
-        # precision, and numpy >= 2 and polars with the bounds rounded to single precision
-        ([Range(-HALFWAY_TO_INFINITY, -1.0)], lambda v: -FLOAT32_MAX <= v <= -1.0),
-        ([Range(1.0, HALFWAY_TO_INFINITY)], lambda v: 1.0 <= v <= FLOAT32_MAX),
-        ([Ge(math.nextafter(FLOAT32_MAX, math.inf))], lambda v: v == math.inf),
-        ([Le(-math.nextafter(FLOAT32_MAX, math.inf))], lambda v: v == -math.inf),
-        # numpy < 2 compares in double precision from 3.4e38 on, below the largest float32,
-        # where this bound rounds outwards to a single-precision value below it
-        ([Range(-3.4024096038173265e38, 0.0)], lambda v: v >= -3.4024096038173265e38),
-        ([Range(0.0, 3.4024096038173265e38)], lambda v: v <= 3.4024096038173265e38),
-    ],
-)
-def test_single_precision_bounds_beyond_single_precision_hold_on_every_numpy(
-    backend: Backend, bounds: list[Any], allowed: Any
-):
-    schema = make_dataclass("Schema", [("value", annotated(FLOAT32_DTYPES[backend], *bounds))])
-
-    df = generate(schema, backend, rows=1_000, seed=0, edges=True)
-
-    assert all(allowed(v) for v in values(df["value"]) if v is not None)
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize(
-    "bound",
-    [
-        # pandas compares with these unrounded, in double precision, where the single-precision
-        # value each rounds to lies outside it
-        Ge(np.float64(0.7)),
-        Le(np.float64(0.1)),
-        Ge(Decimal("0.7")),
-        Le(Decimal("0.1")),
+        # Both backends compare a single-precision column with its bounds rounded to single
+        # precision, whatever the bound's type and the numpy version, so the value a bound
+        # rounds to holds even where it lies beyond the bound:
+        # https://github.com/kitagry/pavise/issues/163
+        (Range(-HALFWAY_TO_INFINITY, -1.0), -math.inf),
+        (Range(1.0, HALFWAY_TO_INFINITY), math.inf),
+        (Ge(math.nextafter(FLOAT32_MAX, math.inf)), FLOAT32_MAX),
+        (Le(-math.nextafter(FLOAT32_MAX, math.inf)), -FLOAT32_MAX),
+        (Range(-3.4024096038173265e38, 0.0), float(np.float32(-3.4024096038173265e38))),
+        (Range(0.0, 3.4024096038173265e38), float(np.float32(3.4024096038173265e38))),
+        (Ge(np.float64(0.7)), float(np.float32(0.7))),
+        (Le(np.float64(0.1)), float(np.float32(0.1))),
+        (Ge(Decimal("0.7")), float(np.float32(0.7))),
+        (Le(Decimal("0.1")), float(np.float32(0.1))),
         # Bound does not name numpy integers, which pavise accepts as bounds at runtime
-        Ge(np.int64(16_777_217)),  # pyright: ignore[reportArgumentType]
+        (Ge(np.int64(16_777_217)), 16_777_216.0),  # pyright: ignore[reportArgumentType]
+        (Ge(16_777_217), 16_777_216.0),
     ],
 )
-def test_single_precision_bounds_compared_unrounded_hold(backend: Backend, bound: Any):
+def test_single_precision_bounds_generate_the_value_they_round_to(
+    backend: Backend, bound: Any, rounded: float
+):
     schema = make_dataclass("Schema", [("value", annotated(FLOAT32_DTYPES[backend], bound))])
 
-    # Edges put the bounds themselves in the rows; generate raises for rows that break them
-    generate(schema, backend, rows=1_000, seed=0, edges=True)
+    # Edges put the bounds in the rows; generate raises for rows that break them
+    df = generate(schema, backend, rows=1_000, seed=0, edges=True)
+
+    assert rounded in values(df["value"])

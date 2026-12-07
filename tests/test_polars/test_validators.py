@@ -1,9 +1,12 @@
+import math
 from collections.abc import Callable
 from dataclasses import make_dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
 from typing import Annotated, Any, Literal, Protocol
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -1356,3 +1359,63 @@ def test_string_validators_check_categorical_columns_annotated_with_their_dtype(
     )
     with pytest.raises(ValidationError, match="shorter than minimum length"):
         DataFrame[schema](_string_validator_frame(dtype, ["aa", "a"]))
+
+
+# Bounds on float columns are compared rounded to the column's precision; the pandas backend
+# reads them the same way: https://github.com/kitagry/pavise/issues/163
+FLOAT32_MAX = float(np.finfo(np.float32).max)
+FLOAT32_TENTH = float(np.float32(0.1))  # 0.10000000149..., above 0.1
+# Halfway between the largest float32 and the next power of two, so it rounds to infinity
+HALFWAY_TO_INFINITY = 3.4028235677973366e38
+NEAR_FLOAT32_MAX = 3.4024096038173265e38
+NEAR_FLOAT32_MAX_ROUNDED = float(np.float32(NEAR_FLOAT32_MAX))  # below NEAR_FLOAT32_MAX
+
+
+def _check_bound(series: pl.Series, bound: Any, passes: bool) -> None:
+    schema = make_dataclass("Schema", [("value", Annotated[float, bound])])
+    df = pl.DataFrame({"value": series})
+    if passes:
+        DataFrame[schema](df)
+    else:
+        with pytest.raises(ValidationError, match="value"):
+            DataFrame[schema](df)
+
+
+@pytest.mark.parametrize(
+    ("bound", "value", "passes"),
+    [
+        pytest.param(Le(0.1), FLOAT32_TENTH, True, id="float"),
+        pytest.param(Lt(0.1), FLOAT32_TENTH, False, id="strict-float"),
+        pytest.param(Le(np.float64(0.1)), FLOAT32_TENTH, True, id="numpy-float64"),
+        pytest.param(Ge(2**24 + 1), 2.0**24, True, id="int"),
+        pytest.param(Gt(2**24 + 1), 2.0**24, False, id="strict-int"),
+        # Bound names neither numpy numbers nor Fraction, which pavise accepts at runtime
+        pytest.param(Ge(np.int64(2**24 + 1)), 2.0**24, True, id="numpy-int64"),  # pyright: ignore[reportArgumentType]
+        pytest.param(Le(Decimal("0.1")), FLOAT32_TENTH, True, id="decimal"),
+        pytest.param(Lt(Decimal("0.1")), FLOAT32_TENTH, False, id="strict-decimal"),
+        pytest.param(Le(Fraction(1, 10)), FLOAT32_TENTH, True, id="fraction"),  # pyright: ignore[reportArgumentType]
+        pytest.param(Ge(math.nextafter(FLOAT32_MAX, math.inf)), FLOAT32_MAX, True, id="above-max"),
+        pytest.param(Ge(NEAR_FLOAT32_MAX), NEAR_FLOAT32_MAX_ROUNDED, True, id="near-max"),
+        pytest.param(Le(HALFWAY_TO_INFINITY), math.inf, True, id="to-infinity"),
+        pytest.param(Range(-HALFWAY_TO_INFINITY, 0.0), -math.inf, True, id="range-to-infinity"),
+    ],
+)
+def test_bounds_on_single_precision_columns_are_rounded_to_single_precision(
+    bound: Any, value: float, passes: bool
+) -> None:
+    _check_bound(pl.Series([value], dtype=pl.Float32), bound, passes)
+
+
+@pytest.mark.parametrize(
+    ("bound", "value", "passes"),
+    [
+        # 0.1 is the double nearest to Decimal("0.1"), and lies above it
+        pytest.param(Le(Decimal("0.1")), 0.1, True, id="decimal"),
+        pytest.param(Lt(Decimal("0.1")), 0.1, False, id="strict-decimal"),
+        pytest.param(Le(Fraction(1, 10)), 0.1, True, id="fraction"),  # pyright: ignore[reportArgumentType]
+    ],
+)
+def test_bounds_on_double_precision_columns_are_rounded_to_double_precision(
+    bound: Any, value: float, passes: bool
+) -> None:
+    _check_bound(pl.Series([value], dtype=pl.Float64), bound, passes)

@@ -106,6 +106,23 @@ so timestamp and decimal columns type-check as well:
 
 As with ``Range``, null values in ``Optional`` columns are not checked.
 
+On a float column, a numeric bound is rounded to the column's precision before it is compared,
+whatever its type (``int``, ``float`` or ``Decimal``). On a single-precision column
+(``pd.Float32Dtype``, a ``float`` column stored as numpy ``float32``, ``pl.Float32``),
+``Le(0.1)`` accepts ``0.1`` as stored in single precision (``0.10000000149...``), and
+``Lt(0.1)`` rejects it. A bound beyond the column's range rounds to infinity. Both backends
+decide this the same way, whatever their version and however pandas stores the column, except
+that polars cannot yet take an ``int`` bound beyond the 64-bit integers on a float column
+(`#169 <https://github.com/kitagry/pavise/issues/169>`_).
+
+.. note::
+
+   In pavise 0.4.0 and earlier, the pandas backend left the precision to numpy, pyarrow and
+   Python, so it depended on the numpy version, the storage and the bound's type. For example,
+   on numpy < 2 an ``int`` bound, or a ``float`` bound beyond ``3.4e38``, was compared with a
+   single-precision column unrounded, and so was a ``Decimal`` bound with any float column
+   (`#163 <https://github.com/kitagry/pavise/issues/163>`_).
+
 Error message example:
 
 .. code-block:: text
