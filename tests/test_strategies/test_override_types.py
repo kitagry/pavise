@@ -23,7 +23,9 @@ QUICK = settings(max_examples=30, database=None, deadline=None)
 def column(df: Any, name: str) -> list[Any]:
     """A column's values as Python objects, with nulls as None."""
     if isinstance(df, pl.DataFrame):
-        return df[name].to_list()
+        # polars before 1.2 lists a null struct as a struct of nulls, so nulls come from is_null
+        series = df[name]
+        return [None if null else v for v, null in zip(series.to_list(), series.is_null())]
     return [None if v is None or v is pd.NA else _plain(v) for v in df[name].tolist()]
 
 
@@ -87,10 +89,11 @@ def test_overrides_give_columns_of_types_the_generator_does_not_make(backend: Ba
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_optional_override_columns_get_nulls(backend: Backend):
+    # Nulls and values together need a few rows and a null rate between none and all
     df = find(
-        dataframes(ShapeSchema, backend, overrides=OVERRIDES),
+        dataframes(ShapeSchema, backend, overrides=OVERRIDES, min_rows=5),
         lambda df: None in column(df, "size") and len(set(map(str, column(df, "size")))) > 1,
-        settings=settings(database=None),
+        settings=settings(database=None, max_examples=500),
     )
 
     assert None in column(df, "size")
