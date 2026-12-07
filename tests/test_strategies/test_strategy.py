@@ -376,3 +376,16 @@ def test_a_polars_dataframe_without_columns_has_no_rows():
         dataframes(NoColumnsSchema, "polars", min_rows=1)
     with pytest.raises(InvalidArgument, match="no columns"):
         generate(NoColumnsSchema, "polars", rows=1, seed=0)
+
+
+class OptionalInSchema(Protocol):
+    status: Annotated[str | None, In(["open", "closed"])]
+    level: Annotated[int | None, In([1, 2, 3])]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_optional_columns_with_in_get_nulls_and_allowed_values(backend: Backend):
+    df = generate(OptionalInSchema, backend, rows=500, seed=0, null_rate=0.5)
+
+    assert set(column(df, "status")) == {"open", "closed", None}
+    assert set(column(df, "level")) == {1, 2, 3, None}

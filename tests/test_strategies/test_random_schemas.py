@@ -51,9 +51,7 @@ def column_types(draw: st.DrawFn) -> Any:
             validators.append(In([low, high]))
     if draw(st.booleans()):
         validators.append(Unique())
-    # pandas' In rejects nulls: https://github.com/kitagry/pavise/issues/133
-    nullable_allowed = not any(isinstance(v, In) for v in validators)
-    if nullable_allowed and draw(st.booleans()):
+    if draw(st.booleans()):
         base = base | None
     return Annotated[(base, *validators)] if validators else base
 

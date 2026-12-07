@@ -151,9 +151,6 @@ keep repeating ones already drawn. For example, filling all 63,488 one-character
 ``Annotated[str, Unique(), MaxLen(1)]`` takes tens of seconds. Keep ``max_rows`` well below
 the number of distinct values of such a column.
 
-On pandas, ``In`` currently rejects nulls in an ``Optional`` column
-(`#133 <https://github.com/kitagry/pavise/issues/133>`_), so a schema with an
-``Annotated[T | None, In([...])]`` column can generate DataFrames that fail validation until
-that is fixed. Likewise, with pandas 3, ``In`` does not match ``date`` values in a ``date``
-column (`#134 <https://github.com/kitagry/pavise/issues/134>`_), so
-``Annotated[date, In([...])]`` cannot be generated for pandas until that is fixed.
+With pandas 3, ``In`` does not match ``date`` values in a ``date`` column
+(`#134 <https://github.com/kitagry/pavise/issues/134>`_), so ``Annotated[date, In([...])]``
+cannot be generated for pandas until that is fixed.
