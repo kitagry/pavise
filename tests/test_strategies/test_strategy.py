@@ -310,7 +310,7 @@ def test_failing_examples_shrink_to_no_nulls(backend: Backend):
         ({"min_rows": 5, "max_rows": 4}, "max_rows"),
     ],
 )
-def test_invalid_row_bounds_are_rejected(kwargs: dict[str, int], message: str):
+def test_invalid_row_bounds_are_rejected(kwargs: dict[str, Any], message: str):
     with pytest.raises(InvalidArgument, match=message):
         dataframes(UserSchema, "pandas", **kwargs)
 

@@ -4,13 +4,14 @@ from dataclasses import make_dataclass
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
+import pandas as pd
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._strategies.strategy import Backend, dataframes
-from pavise.validators import Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Unique
+from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 ORDERED_VALUES: dict[type, st.SearchStrategy[Any]] = {
     int: st.integers(-(2**63) + 2, 2**63 - 3),
@@ -19,10 +20,17 @@ ORDERED_VALUES: dict[type, st.SearchStrategy[Any]] = {
     date: st.dates(date(1800, 1, 1), date(2200, 1, 1)),
     timedelta: st.timedeltas(timedelta(days=-30_000), timedelta(days=30_000)),
 }
+REGEXES = [r"[a-z]{0,8}", r"[A-Z]{2}-\d{3}", r"(foo|bar)+", r"\w*@\w+\.com"]
+
+
+def is_null_or_lucky(value: Any) -> bool:
+    """Rejects about a third of the values, of any type."""
+    # pandas passes nulls to Custom: https://github.com/kitagry/pavise/issues/145
+    return bool(pd.isna(value)) or hash(value) % 3 != 0
 
 
 @st.composite
-def column_types(draw: st.DrawFn) -> Any:
+def column_types(draw: st.DrawFn, backend: Backend) -> Any:
     kind: Any = draw(st.sampled_from([*ORDERED_VALUES, str, bool, Literal]))
     validators: list[Any] = []
     if kind is Literal:
@@ -32,9 +40,12 @@ def column_types(draw: st.DrawFn) -> Any:
         base = str
         low = draw(st.integers(0, 10))
         if draw(st.booleans()):
-            validators.append(MinLen(low))
-        if draw(st.booleans()):
-            validators.append(MaxLen(draw(st.integers(low, 30))))
+            validators.append(Regex(draw(st.sampled_from(REGEXES))))
+        else:
+            if draw(st.booleans()):
+                validators.append(MinLen(low))
+            if draw(st.booleans()):
+                validators.append(MaxLen(draw(st.integers(low, 30))))
     elif kind is bool:
         base = bool
     else:
@@ -49,9 +60,16 @@ def column_types(draw: st.DrawFn) -> Any:
         # pandas 3 does not match dates in a date column: https://github.com/kitagry/pavise/issues/134
         elif kind is not date and draw(st.booleans()):
             validators.append(In([low, high]))
+    # polars fails on Custom over an empty or all-null column:
+    # https://github.com/kitagry/pavise/issues/148
+    custom = backend == "pandas" and draw(st.booleans())
+    if custom:
+        validators.append(Custom(is_null_or_lucky, "unlucky"))
     if draw(st.booleans()):
         validators.append(Unique())
-    if draw(st.booleans()):
+    # pandas 2 passes the values of an Optional int column with nulls to Custom as floats:
+    # https://github.com/kitagry/pavise/issues/149
+    if not (custom and base is int) and draw(st.booleans()):
         base = base | None
     return Annotated[(base, *validators)] if validators else base
 
@@ -63,10 +81,9 @@ def column_types(draw: st.DrawFn) -> Any:
     database=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
-@given(data=st.data(), types=st.lists(column_types(), min_size=1, max_size=4))
-def test_generated_dataframes_validate_for_random_schemas(
-    backend: Backend, data: st.DataObject, types: list[Any]
-):
+@given(data=st.data())
+def test_generated_dataframes_validate_for_random_schemas(backend: Backend, data: st.DataObject):
+    types = data.draw(st.lists(column_types(backend), min_size=1, max_size=4))
     schema = make_dataclass("Schema", [(f"c{i}", t) for i, t in enumerate(types)])
 
     try:
@@ -76,6 +93,11 @@ def test_generated_dataframes_validate_for_random_schemas(
         assume("no value satisfies" not in str(e))
         raise
     # The strategy validates what it generates, so a broken DataFrame raises here
-    df = data.draw(strategy)
+    try:
+        df = data.draw(strategy)
+    except InvalidArgument as e:
+        # Custom may reject every value of a column with very few, such as Range(5, 6)
+        assume("still rejected" not in str(e))
+        raise
 
     assert len(df) <= 200

@@ -1,7 +1,7 @@
 """hypothesis strategies for polars DataFrames of a schema."""
 
-from collections.abc import Callable
-from typing import TypeVar, cast
+from collections.abc import Callable, Mapping
+from typing import Any, TypeVar, cast
 
 try:
     import hypothesis  # noqa: F401
@@ -27,7 +27,11 @@ SchemaT = TypeVar("SchemaT")
 # The schema is taken as a Callable rather than type[SchemaT]: mypy rejects a Protocol class
 # where type[...] is expected (type-abstract), and schemas are mostly Protocols.
 def dataframes(
-    schema: Callable[..., SchemaT], *, min_rows: int = 0, max_rows: int = DEFAULT_MAX_ROWS
+    schema: Callable[..., SchemaT],
+    *,
+    min_rows: int = 0,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    overrides: Mapping[str, SearchStrategy[Any]] | None = None,
 ) -> SearchStrategy[DataFrame[SchemaT]]:
     """A strategy for polars DataFrames that pass validation against ``schema``.
 
@@ -37,6 +41,15 @@ def dataframes(
 
     A column with ``Unique()`` can hold only as many rows as it has distinct values, so
     ``max_rows`` is lowered to that number, and a ``min_rows`` above it is rejected.
+
+    ``overrides`` maps column names to hypothesis strategies for their values. A column in it,
+    or with a ``Regex`` validator, takes its values from a pool of 1 to 32 values drawn from
+    the strategy (from ``hypothesis.strategies.from_regex`` for a ``Regex``). Values that the
+    column's validators reject are left out of the pool, and an ``Optional`` column still gets
+    nulls. A ``Unique`` such column draws a distinct value for each row, so it holds 100 rows
+    at most: ``max_rows`` is lowered to 100, and a ``min_rows`` above it is rejected. It also
+    holds no more rows than the distinct values the strategy gave. Rows that
+    a ``Custom`` validator rejects are generated again.
 
     Example:
         .. code-block:: python
@@ -58,7 +71,11 @@ def dataframes(
                 assert len(df) <= 100
 
     Raises:
-        hypothesis.errors.InvalidArgument: if the row bounds are invalid, or the schema has a
-            type or constraint that cannot be generated yet
+        hypothesis.errors.InvalidArgument: if the row bounds or ``overrides`` are invalid, or
+            the schema has a type or constraint that cannot be generated yet. Also raised while
+            drawing, when an override gives a value of the wrong type or only values the
+            validators reject, or a ``Custom`` validator keeps rejecting generated values.
     """
-    return _dataframes(cast(type, schema), "polars", min_rows=min_rows, max_rows=max_rows)
+    return _dataframes(
+        cast(type, schema), "polars", min_rows=min_rows, max_rows=max_rows, overrides=overrides
+    )

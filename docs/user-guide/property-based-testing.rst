@@ -54,6 +54,8 @@ functions as is. The values follow the schema:
 - ``Literal`` and ``In`` values are picked from the allowed values
 - ``Range``, ``Ge``, ``Gt``, ``Le`` and ``Lt`` bound numbers, datetimes, dates and timedeltas
 - ``MinLen`` and ``MaxLen`` bound the length of strings
+- ``Regex`` strings match the pattern (see `Values from a Strategy`_)
+- ``Custom`` functions accept every value: rows they reject are generated again
 - ``Unique`` columns have no duplicates
 
 Values are not only typical ones. Bounds, zero, empty and longest strings, infinities and
@@ -95,6 +97,63 @@ lowered to that number, and a ``min_rows`` above it is rejected:
 A polars DataFrame without columns has no rows, so for a schema without columns the polars
 strategy only generates empty DataFrames.
 
+Values from a Strategy
+----------------------
+
+Generated strings are random characters, which say little about what an email address or a
+product code looks like. ``overrides`` gives a column the values of a hypothesis strategy
+instead:
+
+.. code-block:: python
+
+   from hypothesis import strategies as st
+
+
+   class ContactSchema(Protocol):
+       email: str
+       age: Annotated[int | None, Range(0, 150)]
+
+
+   @given(dataframes(ContactSchema, overrides={"email": st.emails(), "age": st.integers(18, 65)}))
+   def test_contacts(df: DataFrame[ContactSchema]) -> None:
+       assert df["email"].str.contains("@").all()
+
+hypothesis draws a pool of 1 to 32 values from the strategy for each DataFrame, and every row
+picks one of them. The pool shrinks along with the rest of the example, towards the simplest
+values of the strategy.
+
+- The column keeps its validators: values they reject are left out of the pool. When they
+  reject 20 distinct values drawn for one DataFrame and no value has passed before, an
+  ``InvalidArgument`` names the column and its validators. A strategy with fewer distinct values, all rejected,
+  ends in hypothesis' ``filter_too_much`` health check instead.
+- A value of the wrong type for the column, such as ``1.5`` for an ``int`` column, raises
+  ``InvalidArgument`` when it is drawn.
+- ``Optional`` columns still get nulls, at the same rates as other columns.
+- Only columns of the types listed above can be overridden: an override for a list column, for
+  example, is rejected.
+
+A ``Regex`` column takes its values the same way, from
+``hypothesis.strategies.from_regex(pattern, fullmatch=True)``, unless it is overridden.
+
+A ``Unique`` column with values from a strategy draws a distinct value for each row, which
+hypothesis can do for a few hundred values at most. Such a column holds 100 rows at most:
+``max_rows`` is lowered to 100, and a ``min_rows`` above it is rejected. A strategy with fewer
+distinct values than rows, such as ``st.sampled_from(["a", "b", "c"])``, gives a DataFrame of
+as many rows as the distinct values it gave. With a ``min_rows`` close to 100, even the simplest
+example draws many values, and hypothesis may fail its ``large_base_example`` health check;
+suppress it in the test's ``settings`` if so.
+
+.. code-block:: python
+
+   from pavise.validators import Regex
+
+
+   class ProductSchema(Protocol):
+       code: Annotated[str, Regex(r"[A-Z]{3}-\d{4}"), Unique()]
+
+
+   dataframes(ProductSchema, max_rows=1_000)  # DataFrames of at most 100 rows
+
 Speed and Shrinking
 -------------------
 
@@ -117,7 +176,6 @@ Limitations
 Some schemas cannot be generated yet. ``dataframes`` raises
 ``hypothesis.errors.InvalidArgument`` for them when it is called, before any test runs:
 
-- ``Regex`` and ``Custom`` validators
 - ``NotRequiredColumn`` columns and the pandas index (``__index__``)
 - DataFrame-level checks: ``UniqueKeys``, ``Checked`` and ``@dataframe_check``
 - list and struct columns, unions such as ``int | str``, ``Any``, and pandas or polars dtypes
@@ -128,20 +186,27 @@ Some schemas cannot be generated yet. ``dataframes`` raises
 
 .. code-block:: python
 
-   from pavise.validators import Regex
+   class TagsSchema(Protocol):
+       tags: list[str]
 
 
-   class EmailSchema(Protocol):
-       email: Annotated[str, Regex(r"[a-z]+@[a-z]+\.com")]
-
-
-   dataframes(EmailSchema)
+   dataframes(TagsSchema)
 
 .. example-output
 
 .. code-block:: text
 
-   InvalidArgument: column 'email': Regex cannot be generated yet
+   InvalidArgument: column 'tags': list[str] columns cannot be generated yet
+
+A ``Custom`` function that rejects nearly every generated value cannot be satisfied by
+generating rows again. After 50 attempts, an ``InvalidArgument`` suggests an override with
+values the function accepts. ``Custom`` functions are only given non-null values while
+generating, but pandas also passes them the nulls when it validates
+(`#145 <https://github.com/kitagry/pavise/issues/145>`_), so with pandas the function of an
+``Optional`` column must accept nulls; pandas 2 also passes the values of an ``Optional`` int
+column with nulls as floats (`#149 <https://github.com/kitagry/pavise/issues/149>`_). With polars, a ``Custom`` column fails to validate when
+it is empty or all null (`#148 <https://github.com/kitagry/pavise/issues/148>`_), which
+generated DataFrames often are.
 
 Datetimes and dates are generated between the years 1700 and 2250, which pandas can hold in
 nanoseconds, and timedeltas within about 100 years. NaN is never generated as a non-null value.

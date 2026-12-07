@@ -15,6 +15,7 @@ from datetime import date, datetime
 from typing import Any
 
 import numpy as np
+from hypothesis.errors import InvalidArgument
 
 from pavise._strategies.plan import (
     ALPHABET_SIZE,
@@ -45,6 +46,8 @@ MAX_EDGE_LENGTH = 10_000
 ENUMERATE_LIMIT = 2**16
 UNIQUE_CHUNK = 1024
 MAX_UNIQUE_CHUNKS = 10_000
+# Times rows rejected by a Custom validator are generated again before giving up
+MAX_CHECK_ROUNDS = 50
 
 _DTYPES = {"datetime": "datetime64[us]", "date": "datetime64[D]", "timedelta": "timedelta64[us]"}
 
@@ -52,6 +55,8 @@ _DTYPES = {"datetime": "datetime64[us]", "date": "datetime64[D]", "timedelta": "
 _VALUES, _SMALL, _MIX, _LENGTHS, _CODES, _EDGE_AT, _EDGE_PICK, _NULLS, _ORDER = range(9)
 
 Streams = Callable[[int], np.random.Generator]
+# Which values the column's checks reject, and what rejected them
+Reject = Callable[[ColumnPlan, np.ndarray], "tuple[np.ndarray, str]"]
 
 
 @dataclass(frozen=True)
@@ -67,29 +72,73 @@ class ColumnValues:
 
 
 def generate_column(
-    plan: ColumnPlan, rows: int, seed: int, index: int, null_rate: float, edges: bool
+    plan: ColumnPlan,
+    rows: int,
+    seed: int,
+    index: int,
+    null_rate: float,
+    edges: bool,
+    reject: Reject,
+    pool: np.ndarray | None = None,
 ) -> ColumnValues:
-    """Generate ``rows`` values of column number ``index``."""
+    """Generate ``rows`` values of column number ``index``.
 
-    def streams(chunk: int) -> Streams:
-        return lambda purpose: np.random.default_rng([seed, index, chunk, purpose])
+    ``pool`` holds the accepted values drawn from ``plan.pool``: distinct and at least ``rows``
+    of them for a unique column.
+    """
 
-    if plan.unique:
-        values = _unique_values(plan, rows, streams, edges)
+    def streams(chunk: int) -> Callable[[int], Streams]:
+        return lambda attempt: (
+            lambda purpose: np.random.default_rng([seed, index, chunk, purpose, attempt])
+        )
+
+    if pool is not None:
+        if plan.unique:
+            values = pool[:rows]
+        else:
+            values = pool[streams(0)(0)(_VALUES).integers(0, len(pool), rows)]
+    elif plan.unique:
+        values = _unique_values(plan, rows, streams, edges, reject)
     else:
-        values = _values(plan, rows, streams(0), edges)
+        values = _accepted_values(plan, rows, streams(0), edges, reject)
     nulls = None
     if plan.nullable:
-        nulls = streams(0)(_NULLS).random(rows) < null_rate
+        nulls = streams(0)(0)(_NULLS).random(rows) < null_rate
         if plan.unique:
             # Nulls are duplicates of each other, so a unique column holds one at most
             nulls[np.cumsum(nulls) > 1] = False
     return ColumnValues(values, nulls)
 
 
+def _accepted_values(
+    plan: ColumnPlan, n: int, attempts: Callable[[int], Streams], edges: bool, reject: Reject
+) -> np.ndarray:
+    """Values the column's checks accept: rejected rows are drawn again, row by row.
+
+    Each attempt draws all rows from its own streams, and only the rejected rows take the new
+    values, so fewer rows still keep the leading rows.
+    """
+    values = _values(plan, n, attempts(0), edges)
+    if not plan.checks or n == 0:
+        return values
+    for attempt in range(1, MAX_CHECK_ROUNDS + 1):
+        rejected, reason = reject(plan, values)
+        if not rejected.any():
+            return values
+        values[rejected] = _values(plan, n, attempts(attempt), edges)[rejected]
+    rejected, reason = reject(plan, values)
+    if rejected.any():
+        raise InvalidArgument(
+            f"column {plan.name!r}: {reason} still rejected generated values after "
+            f"{MAX_CHECK_ROUNDS} attempts; pass overrides={{{plan.name!r}: ...}} with a "
+            "hypothesis strategy for values it accepts"
+        )
+    return values
+
+
 def _values(plan: ColumnPlan, n: int, rng: Streams, edges: bool) -> np.ndarray:
     if plan.choices is not None:
-        choices = _array(plan, list(plan.choices))
+        choices = to_array(plan, list(plan.choices))
         return choices[rng(_VALUES).integers(0, len(choices), n)]
     if plan.kind == "bool":
         return rng(_VALUES).random(n) < 0.5
@@ -106,7 +155,7 @@ def _values(plan: ColumnPlan, n: int, rng: Streams, edges: bool) -> np.ndarray:
         if plan.max_len is not None and plan.max_len <= MAX_EDGE_LENGTH:
             edge_values.append("z" * plan.max_len)
     if edges:
-        candidates = _array(plan, sorted({v for v in edge_values if _allowed(plan, v)}, key=str))
+        candidates = to_array(plan, sorted({v for v in edge_values if _allowed(plan, v)}, key=str))
         at = rng(_EDGE_AT).random(n) < EDGE_RATE
         picks = rng(_EDGE_PICK).integers(0, len(candidates), n)
         values[at] = candidates[picks[at]]
@@ -119,7 +168,7 @@ def _allowed(plan: ColumnPlan, value: object) -> bool:
     return plan.low <= value <= plan.high  # type: ignore[operator]
 
 
-def _array(plan: ColumnPlan, values: list[Any]) -> np.ndarray:
+def to_array(plan: ColumnPlan, values: list[Any]) -> np.ndarray:
     """Values in the column's unit as an array of the dtype the column is generated in."""
     if plan.kind == "str":
         array = np.empty(len(values), dtype=object)
@@ -182,7 +231,7 @@ def _strings(plan: ColumnPlan, n: int, rng: Streams) -> np.ndarray:
     if plan.max_len is not None:
         width = min(width, plan.max_len)
     if width == 0:
-        return _array(plan, [""] * n)
+        return to_array(plan, [""] * n)
     lengths = rng(_LENGTHS).integers(plan.min_len, width, n, endpoint=True)
     # About half of the rows are printable ASCII, the others from the whole alphabet
     is_ascii = (rng(_MIX).random(n) < 0.5)[:, None]
@@ -197,28 +246,47 @@ def _strings(plan: ColumnPlan, n: int, rng: Streams) -> np.ndarray:
     return np.ascontiguousarray(codes).view(f"<U{width}").ravel().astype(object)
 
 
+def all_values(plan: ColumnPlan) -> np.ndarray:
+    """Every value of a column with few of them (``plan.capacity``), in order."""
+    order = np.arange(int(plan.capacity))
+    if plan.choices is not None:
+        return to_array(plan, list(plan.choices))
+    if plan.kind == "bool":
+        return np.array([False, True])
+    if plan.kind == "float":
+        return _floats_at(order + float_ordinal(plan.low))
+    return (order + int(plan.low)).astype(np.int64).astype(_DTYPES.get(plan.kind, np.int64))
+
+
+def to_units(plan: ColumnPlan, values: np.ndarray) -> list[Any]:
+    """Values of a column as Python values in the column's unit, as ``plan.choices`` holds."""
+    if plan.kind in _DTYPES:
+        return values.astype(np.int64).tolist()
+    return values.tolist()
+
+
 def _unique_values(
-    plan: ColumnPlan, n: int, streams: Callable[[int], Streams], edges: bool
+    plan: ColumnPlan,
+    n: int,
+    streams: Callable[[int], Callable[[int], Streams]],
+    edges: bool,
+    reject: Reject,
 ) -> np.ndarray:
     if (plan.choices is not None or plan.kind != "str") and plan.capacity <= ENUMERATE_LIMIT:
         # A permutation of every value, which does not depend on n
-        order = streams(0)(_ORDER).permutation(int(plan.capacity))[:n]
-        if plan.choices is not None:
-            return _array(plan, list(plan.choices))[order]
-        if plan.kind == "bool":
-            return np.array([False, True])[order]
-        if plan.kind == "float":
-            return _floats_at(order + float_ordinal(plan.low))
-        return (order + int(plan.low)).astype(np.int64).astype(_DTYPES.get(plan.kind, np.int64))
+        return all_values(plan)[streams(0)(0)(_ORDER).permutation(int(plan.capacity))[:n]]
     # Fixed-size chunks keeping first occurrences, so that fewer rows keep the leading rows
-    values = _values(plan, 0, streams(0), edges)
+    values = _values(plan, 0, streams(0)(0), edges)
     chunk = 0
     while len(values) < n:
         if chunk >= MAX_UNIQUE_CHUNKS:
             raise RuntimeError(f"column {plan.name!r}: could not generate {n} distinct values")
         # Enough chunks for the missing rows before deduplicating, which is the costly part
         missing = math.ceil((n - len(values)) / UNIQUE_CHUNK)
-        chunks = [_values(plan, UNIQUE_CHUNK, streams(chunk + i), edges) for i in range(missing)]
+        chunks = [
+            _accepted_values(plan, UNIQUE_CHUNK, streams(chunk + i), edges, reject)
+            for i in range(missing)
+        ]
         chunk += missing
         values = np.concatenate([values, *chunks])
         _, first = np.unique(values, return_index=True)

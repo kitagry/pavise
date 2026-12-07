@@ -355,6 +355,7 @@ def test_count_pro_users(df: DataFrame[UserSchema]) -> None:
 ```
 
 Columns are generated in bulk with numpy, so even 10,000 rows take milliseconds.
+`overrides` gives a column the values of another hypothesis strategy, such as `{"email": st.emails()}`.
 See the [property-based testing guide](https://pavise.readthedocs.io/en/latest/user-guide/property-based-testing.html) for what is generated and what is not supported yet.
 
 ## 🧾 Supported Types
