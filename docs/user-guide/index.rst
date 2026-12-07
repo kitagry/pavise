@@ -13,4 +13,5 @@ This guide covers all features of Pavise in detail.
    nested-types
    dataframe-checks
    strict-mode
+   property-based-testing
    error-messages

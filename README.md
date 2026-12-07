@@ -103,6 +103,7 @@ Sample invalid values (showing first 2 of 2):
 | 📏 | **Validators** | `Range`, `Ge` / `Gt` / `Le` / `Lt`, `Unique`, `In`, `Regex`, `MinLen` / `MaxLen` and `Custom`, attached with `typing.Annotated` |
 | 🔗 | **DataFrame-level checks** | `@dataframe_check` for rules across columns, such as `start_at < end_at`, and `@unique` for composite unique keys such as `(user_id, date)` |
 | 🔒 | **Strict mode** | `strict=True` rejects columns that are not in the schema |
+| 🎲 | **Property-based testing** | Generate DataFrames that match a schema as a hypothesis strategy, 10,000 rows in milliseconds |
 | 🐼 | **pandas & polars** | The same schema works on both backends, including polars `LazyFrame` |
 | 💬 | **Readable errors** | Errors name the column and show sample rows with the invalid values |
 
@@ -123,6 +124,9 @@ pip install "pavise[polars]"
 
 # For both
 pip install "pavise[all]"
+
+# To generate DataFrames in property-based tests (add to a backend extra)
+pip install "pavise[pandas,hypothesis]"
 ```
 
 pavise supports Python 3.10 and later. The pandas backend requires pandas 2.2.0 or later, and the polars backend requires polars 1.0.0 or later.
@@ -320,6 +324,38 @@ df = pd.DataFrame(
 )
 DataFrame[TicketSchema](df)  # OK: 'note' is not required
 ```
+
+### Property-based testing
+
+Generate DataFrames that match a schema with [hypothesis](https://hypothesis.readthedocs.io/), to test a function on many inputs:
+
+```python
+from typing import Annotated, Literal, Protocol
+
+from hypothesis import given
+
+from pavise.pandas import DataFrame
+from pavise.strategies.pandas import dataframes  # or pavise.strategies.polars
+from pavise.validators import Range, Unique
+
+
+class UserSchema(Protocol):
+    user_id: Annotated[int, Unique()]
+    age: Annotated[int | None, Range(0, 150)]
+    plan: Literal["free", "pro"]
+
+
+def count_pro_users(df: DataFrame[UserSchema]) -> int:
+    return int((df["plan"] == "pro").sum())
+
+
+@given(dataframes(UserSchema, max_rows=10_000))
+def test_count_pro_users(df: DataFrame[UserSchema]) -> None:
+    assert 0 <= count_pro_users(df) <= len(df)
+```
+
+Columns are generated in bulk with numpy, so even 10,000 rows take milliseconds.
+See the [property-based testing guide](https://pavise.readthedocs.io/en/latest/user-guide/property-based-testing.html) for what is generated and what is not supported yet.
 
 ## 🧾 Supported Types
 
