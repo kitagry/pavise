@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import make_dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Protocol
@@ -1236,3 +1237,60 @@ def test_unique_validator_tells_nested_temporal_values_apart_by_a_nanosecond(
     with pytest.raises(ValidationError) as exc_info:
         DataFrame[AnyValueSchema](df)
     assert [row for row, _ in exc_info.value.invalid_samples] == [1, 2]
+
+
+# MinLen, MaxLen and Regex check a Categorical or Enum column's strings, as on a String column
+
+
+def _string_validator_frame(dtype: Any, values: list[str | None]) -> pl.DataFrame:
+    return pl.DataFrame({"c": pl.Series(values, dtype=dtype)})
+
+
+STRING_DTYPES = [pl.Categorical, pl.Enum(["a", "aa", "aaa", "b"])]
+STRING_VALIDATORS = [MinLen(2), MaxLen(2), Regex("a+")]
+
+
+@pytest.mark.parametrize("dtype", STRING_DTYPES)
+@pytest.mark.parametrize("validator", STRING_VALIDATORS)
+def test_string_validators_accept_valid_categorical_strings(dtype: Any, validator: Any):
+    schema = make_dataclass("S", [("c", Annotated[Any | None, validator])])
+    df = _string_validator_frame(dtype, ["aa", None, "aa"])
+    result = DataFrame[schema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+@pytest.mark.parametrize("dtype", STRING_DTYPES)
+@pytest.mark.parametrize(
+    ("validator", "message", "invalid_samples"),
+    [
+        (MinLen(2), "shorter than minimum length", [(0, "a"), (3, "b")]),
+        (MaxLen(2), "longer than maximum length", [(2, "aaa")]),
+        (Regex("a+"), "don't match the pattern", [(3, "b")]),
+    ],
+)
+def test_string_validators_reject_invalid_categorical_strings(
+    dtype: Any, validator: Any, message: str, invalid_samples: list[tuple[int, str]]
+):
+    schema = make_dataclass("S", [("c", Annotated[Any | None, validator])])
+    df = _string_validator_frame(dtype, ["a", "aa", "aaa", "b", None])
+    with pytest.raises(ValidationError, match=message) as exc_info:
+        DataFrame[schema](df)
+    assert exc_info.value.invalid_samples == invalid_samples
+
+
+@pytest.mark.parametrize(
+    ("annotation", "dtype"),
+    [
+        (pl.Categorical, pl.Categorical),
+        (pl.Enum(["a", "aa", "aaa", "b"]), pl.Enum(["a", "aa", "aaa", "b"])),
+    ],
+)
+def test_string_validators_check_categorical_columns_annotated_with_their_dtype(
+    annotation: Any, dtype: Any
+):
+    schema = make_dataclass("S", [("c", Annotated[annotation, MinLen(2), Regex("a+")])])
+    assert isinstance(
+        DataFrame[schema](_string_validator_frame(dtype, ["aa", "aaa"])), pl.DataFrame
+    )
+    with pytest.raises(ValidationError, match="shorter than minimum length"):
+        DataFrame[schema](_string_validator_frame(dtype, ["aa", "a"]))

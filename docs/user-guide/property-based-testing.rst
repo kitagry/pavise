@@ -259,8 +259,6 @@ generated up to 2\ :sup:`63` - 1. Other dtypes need ``overrides`` (see
   whose distinct values can be equal once rounded
 - ``Range``, ``Ge``, ``Gt``, ``Le``, ``Lt`` and ``In`` on a datetime column with a time zone
   (``overrides`` for such a column may give aware datetimes, or naive ones read as UTC)
-- ``MinLen``, ``MaxLen`` and ``Regex`` on a polars ``Categorical`` or ``Enum`` column, which
-  pavise cannot validate yet (`#152 <https://github.com/kitagry/pavise/issues/152>`_)
 
 Types Given through Overrides
 -----------------------------

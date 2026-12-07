@@ -7,7 +7,7 @@ the strategy is created.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -37,9 +37,6 @@ class DtypeSpec:
     float32: bool = False
     time_zone: str | None = None
     step: int = 1
-    # pavise cannot apply MinLen, MaxLen and Regex to the column:
-    # https://github.com/kitagry/pavise/issues/152
-    no_string_validators: bool = False
 
 
 def dtype_spec(name: str, annotation: Any, backend: str) -> DtypeSpec | None:
@@ -157,10 +154,9 @@ def _polars_spec(annotation: Any) -> DtypeSpec | None:
     if base == pl.String:
         return DtypeSpec("str", dtype)
     if base == pl.Categorical:
-        return DtypeSpec("str", dtype, no_string_validators=True)
+        return DtypeSpec("str", dtype)
     if base == pl.Enum:
-        spec = _choices_spec(dtype, dtype.categories.to_list())
-        return None if spec is None else replace(spec, no_string_validators=True)
+        return _choices_spec(dtype, dtype.categories.to_list())
     if base == pl.Date:
         return DtypeSpec("date", dtype)
     if base == pl.Datetime:
