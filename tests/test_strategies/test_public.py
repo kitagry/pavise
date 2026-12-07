@@ -46,6 +46,7 @@ def test_polars_dataframes_draws_polars_dataframes_of_the_schema():
         ("pavise.strategies.pandas", "numpy", "pavise[pandas,hypothesis]"),
         ("pavise.strategies.pandas", "pandas", "pavise[pandas,hypothesis]"),
         ("pavise.strategies.polars", "hypothesis", "pavise[polars,hypothesis]"),
+        ("pavise.strategies.polars", "numpy", "pavise[polars,hypothesis]"),
         ("pavise.strategies.polars", "polars", "pavise[polars,hypothesis]"),
     ],
 )

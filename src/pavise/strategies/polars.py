@@ -1,12 +1,13 @@
 """hypothesis strategies for polars DataFrames of a schema."""
 
-from typing import TypeVar
+from collections.abc import Callable
+from typing import TypeVar, cast
 
 try:
     import hypothesis  # noqa: F401
     import numpy  # noqa: F401
     import polars  # noqa: F401
-except ImportError as e:
+except ModuleNotFoundError as e:
     raise ImportError(
         "pavise.strategies.polars needs polars, hypothesis and numpy. "
         "Install them with: pip install 'pavise[polars,hypothesis]'"
@@ -23,8 +24,10 @@ __all__ = ["dataframes"]
 SchemaT = TypeVar("SchemaT")
 
 
+# The schema is taken as a Callable rather than type[SchemaT]: mypy rejects a Protocol class
+# where type[...] is expected (type-abstract), and schemas are mostly Protocols.
 def dataframes(
-    schema: type[SchemaT], *, min_rows: int = 0, max_rows: int = DEFAULT_MAX_ROWS
+    schema: Callable[..., SchemaT], *, min_rows: int = 0, max_rows: int = DEFAULT_MAX_ROWS
 ) -> SearchStrategy[DataFrame[SchemaT]]:
     """A strategy for polars DataFrames that pass validation against ``schema``.
 
@@ -38,14 +41,24 @@ def dataframes(
     Example:
         .. code-block:: python
 
+            from typing import Annotated, Protocol
+
             from hypothesis import given
 
+            from pavise.polars import DataFrame
+            from pavise.strategies.polars import dataframes
+            from pavise.validators import Range
+
+            class UserSchema(Protocol):
+                name: str
+                age: Annotated[int, Range(0, 150)]
+
             @given(dataframes(UserSchema, max_rows=100))
-            def test_count_adults(df: DataFrame[UserSchema]) -> None:
-                assert 0 <= count_adults(df) <= len(df)
+            def test_ages_are_in_range(df: DataFrame[UserSchema]) -> None:
+                assert len(df) <= 100
 
     Raises:
         hypothesis.errors.InvalidArgument: if the row bounds are invalid, or the schema has a
             type or constraint that cannot be generated yet
     """
-    return _dataframes(schema, "polars", min_rows=min_rows, max_rows=max_rows)
+    return _dataframes(cast(type, schema), "polars", min_rows=min_rows, max_rows=max_rows)
