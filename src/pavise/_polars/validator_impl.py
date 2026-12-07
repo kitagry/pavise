@@ -5,7 +5,7 @@ import numbers
 import operator
 from collections import Counter
 from collections.abc import Callable
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 try:
@@ -304,8 +304,79 @@ def _find_regex(series: "pl.Series", validator: Regex, col_name: str) -> Violati
     return Violation(invalid_mask, "contains values that don't match the pattern")
 
 
+_EPOCH = datetime(1970, 1, 1)
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+_NANOS_PER_UNIT = {
+    "W": 7 * 86_400 * 10**9,
+    "D": 86_400 * 10**9,
+    "h": 3_600 * 10**9,
+    "m": 60 * 10**9,
+    "s": 10**9,
+    "ms": 10**6,
+    "us": 10**3,
+    "ns": 1,
+}
+
+
+def _physical_in_values(dtype: "pl.DataType", values: Any) -> list[int] | None:
+    """
+    The allowed values of In as the integers a Datetime column stores, or None for other dtypes.
+
+    On a Datetime column a date means midnight of that day, as a date bound does, and only
+    datetimes whose time zone awareness matches the column's can match. Comparing the stored
+    integers fixes this across polars versions, whose is_in decides it differently: polars 1.0
+    reads a naive value as UTC on a tz-aware column, misses values of another time unit, and
+    wraps values outside the column's range around to other dates, while later versions refuse
+    all three. is_in with a Series of the column's dtype, which would keep the unit, is
+    deprecated in later versions: https://github.com/pola-rs/polars/issues/22149
+    """
+    if dtype != pl.Datetime:
+        return None
+    aware = getattr(dtype, "time_zone", None) is not None
+    nanos_per_stored = _NANOS_PER_UNIT[getattr(dtype, "time_unit", None) or "us"]
+    physical = []
+    for value in values:
+        nanos = _epoch_nanos(_bound_for(dtype, value), aware)
+        # A value finer than the column's unit equals none of its values
+        if nanos is None or nanos % nanos_per_stored:
+            continue
+        stored = nanos // nanos_per_stored
+        if _INT64_MIN <= stored <= _INT64_MAX:
+            physical.append(stored)
+    return physical
+
+
+def _epoch_nanos(value: Any, aware: bool) -> int | None:
+    """Nanoseconds since the epoch, or None for a value no datetime of the awareness can equal."""
+    if isinstance(value, datetime):
+        if (value.tzinfo is not None) != aware:
+            return None
+        epoch = _EPOCH.replace(tzinfo=timezone.utc) if aware else _EPOCH
+        micros = (value - epoch) // timedelta(microseconds=1)
+        if not isinstance(micros, int):  # pandas NaT, a datetime that names no instant
+            return None
+        # pandas Timestamps carry nanoseconds that datetime arithmetic drops
+        return micros * 1000 + getattr(value, "nanosecond", 0)
+    # Checked by name so that polars, which can run without numpy, need not import it
+    if type(value).__module__ == "numpy" and type(value).__name__ == "datetime64" and not aware:
+        import numpy as np
+
+        if np.isnat(value):
+            return None
+        unit, count = np.datetime_data(value.dtype)
+        if unit in ("Y", "M"):  # of uneven length, so count them in days
+            value, unit, count = value.astype("datetime64[D]"), "D", 1
+        if unit not in _NANOS_PER_UNIT:  # finer than nanoseconds, so near the epoch only
+            return None
+        return int(value.astype("int64")) * count * _NANOS_PER_UNIT[unit]
+    return None
+
+
 def is_in_values(series: "pl.Series", values: Any) -> "pl.Series":
     """Return which values of ``series`` are in ``values``; nulls stay null, as with is_in."""
+    physical = _physical_in_values(series.dtype, values)
+    if physical is not None:
+        return series.to_physical().is_in(physical).alias(series.name)
     if series.dtype != pl.Object:
         try:
             return series.is_in(values)
@@ -389,6 +460,9 @@ def _compare_expr(
 
 def is_in_expr(column: "pl.Expr", dtype: "pl.DataType", values: Any) -> "pl.Expr | None":
     """``is_in`` as an expression, or None when only ``is_in_values`` can check the values."""
+    physical = _physical_in_values(dtype, values)
+    if physical is not None:
+        return column.to_physical().is_in(physical)
     try:
         pl.Series("", [], dtype=dtype).is_in(values)
     except FALLBACK_ERRORS:

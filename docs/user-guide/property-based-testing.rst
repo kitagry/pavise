@@ -315,7 +315,3 @@ A ``Unique`` column asked to fill almost all of its distinct values is slow, as 
 keep repeating ones already drawn. For example, filling all 63,488 one-character strings of
 ``Annotated[str, Unique(), MaxLen(1)]`` takes tens of seconds. Keep ``max_rows`` well below
 the number of distinct values of such a column.
-
-With pandas 3, ``In`` does not match ``date`` values in a ``date`` column
-(`#134 <https://github.com/kitagry/pavise/issues/134>`_), so ``Annotated[date, In([...])]``
-cannot be generated for pandas until that is fixed.

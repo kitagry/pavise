@@ -398,7 +398,7 @@ def _plan_column(
             dict.fromkeys(
                 converted
                 for v in candidates
-                if (converted := _convert_choice(kind, v)) is not None
+                if (converted := convert_value(kind, v)) is not None
                 and within(plan, converted)
                 # A single-precision column cannot hold values that round in single precision
                 and not (extra["float32"] and _float32(converted) != converted)
@@ -537,14 +537,6 @@ def _to_float(value: Any) -> float:
     except OverflowError:
         # An int beyond the floats compares like an infinity with every float
         return math.inf if value > 0 else -math.inf
-
-
-def _convert_choice(kind: Kind, value: Any) -> Any:
-    """An allowed value in the column's unit, or None if the column cannot hold it."""
-    if kind == "datetime" and not isinstance(value, datetime):
-        # polars does not match a date in a datetime column, and pandas is deprecating it
-        return None
-    return convert_value(kind, value)
 
 
 def within(plan: ColumnPlan, value: Any) -> bool:

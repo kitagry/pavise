@@ -101,7 +101,7 @@ def find_violation(
         # isin is False rather than NA for nulls, so leave them to the optional check as
         # the comparison validators do
         violation = Violation(
-            ~series.isin(validator.allowed_values) & series.notna(),
+            ~series.isin(_in_values_for(series, validator.allowed_values)) & series.notna(),
             "contains values not in allowed values",
         )
     elif isinstance(validator, Regex):
@@ -129,6 +129,40 @@ def find_violation(
     if not mask.any():
         return None
     return Violation(mask, violation.message, violation.format_value)
+
+
+def _in_values_for(series: pd.Series, values: Iterable[Any]) -> Iterable[Any]:
+    """
+    The allowed values of In that can match a value of the series, as pavise reads them.
+
+    On a datetime64 column a date means midnight of that day, as a date bound does, and only
+    dates and datetimes can match; a naive one matches no value of a tz-aware column. isin
+    decides this differently across pandas versions: pandas 2 casts other values such as
+    strings (with a FutureWarning) and pandas 3 never matches a date. It also rounds a value
+    finer than the column's unit to that unit.
+    """
+    # ArrowDtype columns cast the values with pyarrow alike in every pandas version; that they
+    # match strings is https://github.com/kitagry/pavise/issues/144
+    if not pd.api.types.is_datetime64_any_dtype(series.dtype) or isinstance(
+        series.dtype, pd.ArrowDtype
+    ):
+        return values
+    unit = series.dt.unit
+    aware = series.dt.tz is not None
+    timestamps = []
+    for value in values:
+        if not isinstance(value, (date, np.datetime64)):
+            continue
+        try:
+            timestamp = pd.Timestamp(value)
+            if timestamp is pd.NaT or (timestamp.tzinfo is not None) != aware:
+                continue
+            # round_ok=False refuses a value finer than the unit, which equals none of the
+            # column's values, and the column's unit cannot hold one out of its range
+            timestamps.append(timestamp.as_unit(unit, round_ok=False))
+        except (ValueError, OverflowError):
+            continue
+    return timestamps
 
 
 def _str_len(series: pd.Series, str_len: Callable[[], pd.Series] | None) -> pd.Series:

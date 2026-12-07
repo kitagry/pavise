@@ -1,6 +1,7 @@
-from datetime import date, datetime, time, timedelta
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 import polars as pl
 import pytest
@@ -134,6 +135,141 @@ def test_in_validator_with_mixed_allowed_values_checks_plain_column():
     with pytest.raises(ValidationError) as exc_info:
         DataFrame[MixedInSchema](pl.DataFrame({"v": [1, 2]}))
     assert exc_info.value.invalid_samples == [(1, 2)]
+
+
+_DAY = date(2024, 1, 1)
+
+
+def _validate(frame_type: str, schema: type, df: pl.DataFrame) -> None:
+    if frame_type == "DataFrame":
+        DataFrame[schema](df)
+    else:
+        LazyFrame[schema](df.lazy()).collect()
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+@pytest.mark.parametrize("unit", ["ms", "us", "ns"])
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([_DAY], id="date"),
+        # several types cannot form one polars Series, so the values are compared in Python
+        pytest.param([_DAY, "2024-01-01"], id="date-and-str"),
+        # out of the nanosecond range, so it must not stop the other values from matching
+        pytest.param([date(1, 1, 1), _DAY], id="out-of-bounds-date"),
+        pytest.param([None, datetime(2024, 1, 1)], id="none-and-datetime"),
+    ],
+)
+def test_in_validator_matches_a_date_with_midnight_on_a_datetime_column(
+    frame_type: str, unit: Literal["ms", "us", "ns"], allowed: list[Any]
+) -> None:
+    """A date in In is midnight of that day on a Datetime column, as a date bound is"""
+
+    class Schema(Protocol):
+        v: Annotated[datetime | None, In(allowed)]
+
+    df = pl.DataFrame({"v": pl.Series([datetime(2024, 1, 1), None], dtype=pl.Datetime(unit))})
+    _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+@pytest.mark.parametrize("unit", ["ms", "us", "ns"])
+@pytest.mark.parametrize(
+    "make_allowed",
+    [
+        pytest.param(lambda pd, np: [pd.Timestamp(2024, 1, 1)], id="Timestamp"),
+        pytest.param(lambda pd, np: [np.datetime64("2024-01-01")], id="datetime64-day"),
+        pytest.param(
+            lambda pd, np: [np.datetime64("2024-01-01T00:00:00.000000000")], id="datetime64-ns"
+        ),
+        pytest.param(
+            lambda pd, np: [np.datetime64("NaT", "ns"), np.datetime64("2024-01")],
+            id="datetime64-month",
+        ),
+        # NaT names no instant, so it must not stop the other values from matching
+        pytest.param(lambda pd, np: [pd.NaT, pd.Timestamp(2024, 1, 1)], id="NaT"),
+    ],
+)
+def test_in_validator_matches_pandas_and_numpy_datetimes_on_a_datetime_column(
+    frame_type: str, unit: Literal["ms", "us", "ns"], make_allowed: Callable[[Any, Any], list[Any]]
+) -> None:
+    pd = pytest.importorskip("pandas")
+    np = pytest.importorskip("numpy")
+    allowed = make_allowed(pd, np)
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In(allowed)]
+
+    df = pl.DataFrame({"v": pl.Series([datetime(2024, 1, 1)], dtype=pl.Datetime(unit))})
+    _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+def test_in_validator_matches_a_numpy_week_on_a_datetime_column(frame_type: str) -> None:
+    """numpy counts weeks from the epoch, a Thursday, as pandas reads them"""
+    np = pytest.importorskip("numpy")
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([np.datetime64("2023-12-28", "W")])]
+
+    df = pl.DataFrame({"v": [datetime(2023, 12, 28)]})
+    _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+def test_in_validator_never_matches_a_timestamp_finer_than_the_column_unit(
+    frame_type: str,
+) -> None:
+    pd = pytest.importorskip("pandas")
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([pd.Timestamp(2024, 1, 1, nanosecond=1)])]
+
+    df = pl.DataFrame({"v": pl.Series([datetime(2024, 1, 1)], dtype=pl.Datetime("us"))})
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+def test_in_validator_rejects_other_times_of_an_allowed_date(frame_type: str) -> None:
+    class Schema(Protocol):
+        v: Annotated[datetime, In([_DAY])]
+
+    df = pl.DataFrame({"v": [datetime(2024, 1, 1), datetime(2024, 1, 1, 12)]})
+    with pytest.raises(ValidationError) as exc_info:
+        _validate(frame_type, Schema, df)
+    assert exc_info.value.invalid_samples == [(1, datetime(2024, 1, 1, 12))]
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+def test_in_validator_never_matches_a_date_on_a_tz_aware_column(frame_type: str) -> None:
+    """A date names no instant, so it matches no value of a tz-aware column"""
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([_DAY])]
+
+    df = pl.DataFrame({"v": pl.Series([datetime(2024, 1, 1)], dtype=pl.Datetime("us", "UTC"))})
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+def test_in_validator_matches_aware_values_on_a_tz_aware_column(frame_type: str) -> None:
+    class Schema(Protocol):
+        v: Annotated[datetime, In([datetime(2024, 1, 1, 9, tzinfo=timezone(timedelta(hours=9)))])]
+
+    df = pl.DataFrame({"v": pl.Series([datetime(2024, 1, 1)], dtype=pl.Datetime("ns", "UTC"))})
+    _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+def test_in_validator_never_matches_a_value_finer_than_the_column_unit(frame_type: str) -> None:
+    class Schema(Protocol):
+        v: Annotated[datetime, In([datetime(2024, 1, 1, 0, 0, 0, 500)])]
+
+    df = pl.DataFrame({"v": pl.Series([datetime(2024, 1, 1)], dtype=pl.Datetime("ms"))})
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        _validate(frame_type, Schema, df)
 
 
 class StrInIntSchema(Protocol):
