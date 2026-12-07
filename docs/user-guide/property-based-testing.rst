@@ -306,13 +306,7 @@ Some schemas cannot be generated yet. ``dataframes`` raises
 
 A ``Custom`` function that rejects nearly every generated value cannot be satisfied by
 generating rows again. After 50 attempts, an ``InvalidArgument`` suggests an override with
-values the function accepts. ``Custom`` functions are only given non-null values while
-generating, but pandas also passes them the nulls when it validates
-(`#145 <https://github.com/kitagry/pavise/issues/145>`_), so with pandas the function of an
-``Optional`` column must accept nulls; pandas 2 also passes the values of an ``Optional`` int
-column with nulls as floats (`#149 <https://github.com/kitagry/pavise/issues/149>`_). With polars, a ``Custom`` column fails to validate when
-it is empty or all null (`#148 <https://github.com/kitagry/pavise/issues/148>`_), which
-generated DataFrames often are.
+values the function accepts.
 
 Datetimes and dates are generated between the years 1700 and 2250, which pandas can hold in
 nanoseconds, and timedeltas within about 100 years. NaN is never generated as a non-null value.

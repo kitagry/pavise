@@ -275,6 +275,16 @@ Error message example:
      Row 3: 0
      Row 7: -50
 
+As with ``Range``, null values in ``Optional`` columns are not checked: the function is only
+given the non-null values, so it does not need to handle ``None``, ``NaN`` or ``pd.NA``.
+Each value is given as the Python value of the column's dtype, such as ``int`` for an
+``Int64`` column whether or not it holds nulls, on every supported pandas and polars version.
+
+Up to pavise 0.3.3, the pandas backend also called the function on nulls (unlike polars),
+and pandas 2 gave it the values of an ``Int64`` column with nulls as floats. A function that
+rejected nulls therefore made an ``Optional`` column fail with pandas; it no longer does.
+Nulls in a column that is not ``Optional`` still fail the null check.
+
 Combining Multiple Validators
 ------------------------------
 

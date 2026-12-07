@@ -115,7 +115,10 @@ def find_violation(series: "pl.Series", validator: Any, col_name: str) -> Violat
             with_length,
         )
     elif isinstance(validator, Custom):
-        violation = Violation(~series.map_elements(validator.func), validator.message)
+        # Without return_dtype, polars cannot tell the output type when it calls func on
+        # no value at all, as in an empty or all-null column
+        accepted = series.map_elements(validator.func, return_dtype=pl.Boolean)
+        violation = Violation(~accepted, validator.message)
     else:
         raise ValidationError(f"Unknown validator type: {type(validator)}")
 
