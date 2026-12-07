@@ -454,6 +454,125 @@ def test_in_validator_never_matches_a_date_on_other_datetimes_of_an_object_colum
         DataFrame[Schema](_date_column("object", [datetime(2024, 1, 1, tzinfo=UTC)]))
 
 
+_NOON = datetime(2024, 1, 1, 12)
+_AWARE_NOON = datetime(2024, 1, 1, 12, tzinfo=UTC)
+
+
+def _date_column_at_times(storage: str, value: datetime) -> pd.Series:
+    """A column of the date-typed storages that also hold times, holding ``value``."""
+    if storage == "datetime64":
+        return pd.Series([value]).astype("datetime64[ns, UTC]" if value.tzinfo else "M8[ns]")
+    if storage == "object":
+        return pd.Series([value], dtype=object)
+    import pyarrow as pa
+
+    return pd.Series([value], dtype=pd.ArrowDtype(pa.timestamp("us", value.tzinfo and "UTC")))
+
+
+_TIMED_DATE_STORAGES = ["datetime64", "timestamp", "object"]
+# Datetimes naming the column's value exactly, other than at midnight
+_DATETIMES_AT_THE_VALUE = [
+    pytest.param(_NOON, _NOON, id="datetime"),
+    pytest.param(_NOON, pd.Timestamp(_NOON), id="Timestamp"),
+    pytest.param(_NOON, np.datetime64("2024-01-01T12:00"), id="datetime64"),
+    pytest.param(_AWARE_NOON, _AWARE_NOON, id="aware-datetime"),
+    pytest.param(_AWARE_NOON, pd.Timestamp(_AWARE_NOON), id="aware-Timestamp"),
+    pytest.param(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC), id="aware-0h"),
+]
+
+
+@pytest.mark.parametrize("storage", _TIMED_DATE_STORAGES)
+@pytest.mark.parametrize(("value", "allowed"), _DATETIMES_AT_THE_VALUE)
+def test_in_validator_never_matches_other_datetimes_on_a_date_column_holding_times(
+    storage: str, value: datetime, allowed: Any
+) -> None:
+    """
+    Only dates and naive midnights match on a date column, even one holding the same datetime:
+    https://github.com/kitagry/pavise/issues/167
+    """
+
+    class Schema(Protocol):
+        v: Annotated[date | None, In([allowed])]
+
+    df = pd.DataFrame({"v": _date_column_at_times(storage, value)})
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](df)
+
+
+@pytest.mark.parametrize("storage", _TIMED_DATE_STORAGES)
+def test_in_validator_still_matches_midnight_on_a_date_column_holding_times(
+    storage: str,
+) -> None:
+    class Schema(Protocol):
+        v: Annotated[date, In([_DAY, datetime(2024, 1, 2)])]
+
+    values = pd.concat(
+        [
+            _date_column_at_times(storage, datetime(2024, 1, 1)),
+            _date_column_at_times(storage, datetime(2024, 1, 2)),
+        ],
+        ignore_index=True,
+    )
+    DataFrame[Schema](pd.DataFrame({"v": values}))
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](pd.DataFrame({"v": _date_column_at_times(storage, _NOON)}))
+
+
+def test_in_validator_never_matches_other_datetimes_on_a_date_index() -> None:
+    class Schema(Protocol):
+        __index__: Annotated[date, In([_NOON])]
+        x: int
+
+    with pytest.raises(ValidationError, match="Index.*allowed values"):
+        DataFrame[Schema](pd.DataFrame({"x": [1]}, index=pd.DatetimeIndex([_NOON])))
+
+
+def test_in_validator_never_matches_other_datetimes_on_a_date_level_of_a_multiindex() -> None:
+    class Schema(Protocol):
+        __index__: Annotated[tuple[date, date], In([_NOON, _DAY])]
+        x: int
+
+    index = pd.MultiIndex.from_arrays([pd.DatetimeIndex([_NOON]), pd.DatetimeIndex([_DAY])])
+    with pytest.raises(ValidationError, match="Index level 0.*allowed values"):
+        DataFrame[Schema](pd.DataFrame({"x": [1]}, index=index))
+
+
+def test_in_validator_reads_datetimes_as_dates_on_a_union_with_date() -> None:
+    """The date values of a union column follow the date rule; its other values are kept"""
+
+    class Schema(Protocol):
+        v: Annotated[date | str, In([_NOON, datetime(2024, 1, 2), "a"])]
+
+    DataFrame[Schema](pd.DataFrame({"v": pd.Series([date(2024, 1, 2), "a"], dtype=object)}))
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](pd.DataFrame({"v": pd.Series([_NOON, "a"], dtype=object)}))
+
+
+@pytest.mark.parametrize("other", [datetime, Any])
+def test_in_validator_keeps_matching_datetimes_on_a_union_with_datetime(other: Any) -> None:
+    class Schema(Protocol):
+        v: Annotated[date | other, In([_NOON])]  # type: ignore[valid-type]
+
+    DataFrame[Schema](pd.DataFrame({"v": pd.Series([_NOON], dtype=object)}))
+
+
+def test_in_validator_keeps_matching_datetimes_on_a_datetime_column() -> None:
+    """A datetime column is not a date column: a datetime at another time matches there"""
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([_NOON])]
+        w: Annotated[datetime, In([_AWARE_NOON])]
+
+    DataFrame[Schema](
+        pd.DataFrame(
+            {
+                "v": _date_column_at_times("datetime64", _NOON),
+                "w": _date_column_at_times("datetime64", _AWARE_NOON),
+            }
+        )
+    )
+
+
 def test_regex_validator_accepts_matching_values():
     """Regex validator accepts values that match the pattern"""
     df = pd.DataFrame({"email": ["user@example.com", "test@test.org", "admin@company.co.jp"]})

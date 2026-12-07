@@ -430,7 +430,7 @@ def _check_index_type(df: pd.DataFrame, expected_type: type) -> None:
             raise ValidationError(f"Index expected {base_type.__name__}, got {df.index.dtype}")
 
         index_series = pd.Series(df.index)
-        apply_validators(index_series, validators, "Index")
+        apply_validators(index_series, validators, "Index", base_type)
 
 
 def _check_multiindex_type(
@@ -480,7 +480,9 @@ def _check_multiindex_type(
     if validators:
         for level_idx in range(len(level_types)):
             level_series = pd.Series(df.index.get_level_values(level_idx))
-            apply_validators(level_series, validators, f"Index level {level_idx}")
+            apply_validators(
+                level_series, validators, f"Index level {level_idx}", level_types[level_idx]
+            )
 
 
 def _check_column_exists(df: pd.DataFrame, col_name: str) -> None:
@@ -588,7 +590,7 @@ def _check_column_type(
                 repr,
             )
 
-        apply_validators(col_series, validators, col_name)
+        apply_validators(col_series, validators, col_name, union_types)
         return
 
     if base_type not in TYPE_CHECKERS:
@@ -614,4 +616,4 @@ def _check_column_type(
             repr,
         )
 
-    apply_validators(col_series, validators, col_name)
+    apply_validators(col_series, validators, col_name, base_type)

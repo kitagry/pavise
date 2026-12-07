@@ -181,14 +181,10 @@ way, whatever their version, and so do pyarrow-backed pandas columns (such as
 On a date column, a ``date`` matches that day, and so does a naive datetime at midnight
 (``datetime``, ``pd.Timestamp`` or ``np.datetime64``). A datetime at any other time, a
 datetime with a time zone, and a string never match. This holds on both backends and however
-pandas stores the column: ``datetime64``, ``date32[pyarrow]`` or an object column of dates.
-
-.. note::
-
-   Known exception: pandas stores a ``date`` column as ``datetime64``, which pavise also
-   accepts when its values are not at midnight. On such a column a datetime at another time
-   still matches the values at that same time, as on a datetime column
-   (`#167 <https://github.com/kitagry/pavise/issues/167>`_).
+pandas stores the column: ``datetime64``, ``date32[pyarrow]``, ``timestamp[pyarrow]`` or an
+object column, even when its values are not at midnight (pavise accepts such values in a
+``date`` column on pandas; they then match no allowed value). A union with ``date``, such as
+``date | str``, reads datetimes the same way, unless it also has ``datetime`` or ``Any``.
 
 .. code-block:: python
 
@@ -216,6 +212,10 @@ pandas stores the column: ``datetime64``, ``date32[pyarrow]`` or an object colum
    for a naive value or a string on a column with a time zone. On an object column of dates
    and on a polars ``Date`` column, no datetime matched, even at midnight. To keep matching a
    string, pass the ``date`` or ``datetime`` it stands for instead.
+
+   In pavise 0.4.0 and earlier, on a pandas ``date`` column holding values that are not at
+   midnight, a datetime at another time (or with a time zone) still matched the values at
+   that same time (`#167 <https://github.com/kitagry/pavise/issues/167>`_).
 
 Regex
 ~~~~~

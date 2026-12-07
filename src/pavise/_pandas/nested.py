@@ -287,7 +287,8 @@ def _find_nested_violation(
     else:
         leaf = values.to_pandas(types_mapper=pd.ArrowDtype)
         try:
-            found = find_violation(leaf, validator, column_name)
+            # A nested date also accepts timestamps, which may hold times
+            found = find_violation(leaf, validator, column_name, schema_type=node.type)
         except ValidationError as e:
             raise e._with_path(nested_path(column_name, path)) from e
         if found is None:

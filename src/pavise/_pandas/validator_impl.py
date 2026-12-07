@@ -46,7 +46,9 @@ _ORDERABLE_OBJECT_KINDS = frozenset(
 )
 
 
-def apply_validators(series: pd.Series, validators: Iterable[Any], col_name: str) -> None:
+def apply_validators(
+    series: pd.Series, validators: Iterable[Any], col_name: str, schema_type: Any = None
+) -> None:
     """
     Apply validators to a pandas Series in order, raising for the first one that fails.
 
@@ -54,6 +56,8 @@ def apply_validators(series: pd.Series, validators: Iterable[Any], col_name: str
         series: pandas Series to validate
         validators: Validator instances (e.g., Range, Unique, In, Regex, MinLen, MaxLen)
         col_name: column name for error messages
+        schema_type: the column's type in the schema (a tuple of types for a union), which
+            the dtype alone does not tell: a ``date`` column may be stored as datetime64
 
     Raises:
         ValidationError: if validation fails
@@ -61,7 +65,7 @@ def apply_validators(series: pd.Series, validators: Iterable[Any], col_name: str
     # str.len() loops in Python over object columns, so MinLen and MaxLen share one result.
     str_len = functools.cache(lambda: series.str.len())
     for validator in validators:
-        violation = find_violation(series, validator, col_name, str_len)
+        violation = find_violation(series, validator, col_name, str_len, schema_type)
         if violation is None:
             continue
         samples, total_invalid = get_invalid_samples(series, violation.mask)
@@ -75,11 +79,13 @@ def find_violation(
     validator: Any,
     col_name: str,
     str_len: Callable[[], pd.Series] | None = None,
+    schema_type: Any = None,
 ) -> Violation | None:
     """
     Find the values a validator rejects, or None if it accepts them all.
 
-    ``str_len`` returns ``series.str.len()``, so validators can share it.
+    ``str_len`` returns ``series.str.len()``, so validators can share it. ``schema_type`` is
+    the column's type in the schema, as for ``apply_validators``.
 
     Raises:
         ValidationError: if the validator cannot be applied to the series at all
@@ -100,8 +106,11 @@ def find_violation(
     elif isinstance(validator, In):
         # isin is False rather than NA for nulls, so leave them to the optional check as
         # the comparison validators do
+        allowed = validator.allowed_values
+        if _holds_dates(schema_type):
+            allowed = _date_schema_in_values(allowed)
         violation = Violation(
-            ~series.isin(_in_values_for(series, validator.allowed_values)) & series.notna(),
+            ~series.isin(_in_values_for(series, allowed)) & series.notna(),
             "contains values not in allowed values",
         )
     elif isinstance(validator, Regex):
@@ -165,6 +174,32 @@ def _in_values_for(series: pd.Series, values: Iterable[Any]) -> Iterable[Any]:
         ]
         return values + _date_in_values(datetimes) + midnights
     return values
+
+
+def _holds_dates(schema_type: Any) -> bool:
+    """
+    Whether the schema types a column's datetimes as dates: ``date`` or a union with it.
+
+    A union that also has ``datetime`` or ``Any`` holds datetimes as themselves.
+    """
+    if isinstance(schema_type, tuple):
+        return date in schema_type and datetime not in schema_type and Any not in schema_type
+    return schema_type is date
+
+
+def _date_schema_in_values(values: Iterable[Any]) -> list[Any]:
+    """
+    The allowed values of In for a column the schema types as ``date``.
+
+    pandas also stores a date column as datetime64, pyarrow timestamps or datetime objects,
+    which may hold times, so the dtype alone cannot tell it from a datetime column. Only dates
+    and naive midnights can match a date, whatever is stored
+    (https://github.com/kitagry/pavise/issues/167); values of the union's other types are kept.
+    """
+    values = list(values)
+    temporal = [v for v in values if isinstance(v, (date, np.datetime64))]
+    others = [v for v in values if not isinstance(v, (date, np.datetime64))]
+    return others + _date_in_values(temporal)
 
 
 def _timestamp_in_values(values: Iterable[Any], unit: str, aware: bool) -> list[pd.Timestamp]:

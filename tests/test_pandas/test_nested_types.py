@@ -72,6 +72,29 @@ def test_nested_date_accepts_arrow_timestamp() -> None:
     assert isinstance(result, pd.DataFrame)
 
 
+def test_in_never_matches_other_datetimes_on_a_nested_date_holding_times() -> None:
+    """
+    As on a top-level date column, only dates and naive midnights match a nested date:
+    https://github.com/kitagry/pavise/issues/167
+    """
+    from datetime import date, datetime
+
+    noon = datetime(2024, 1, 1, 12)
+
+    class Schema(Protocol):
+        days: list[Annotated[date, In([noon])]]
+
+    with pytest.raises(ValidationError, match="allowed values"):
+        DataFrame[Schema](arrow_frame("days", [[noon]], pa.list_(pa.timestamp("us"))))
+
+    class MidnightSchema(Protocol):
+        days: list[Annotated[date, In([date(2024, 1, 1)])]]
+
+    DataFrame[MidnightSchema](
+        arrow_frame("days", [[datetime(2024, 1, 1)]], pa.list_(pa.timestamp("us")))
+    )
+
+
 def test_struct_ignores_field_order_and_extra_fields() -> None:
     struct = pa.struct([("zip", pa.string()), ("country", pa.string()), ("city", pa.string())])
     df = arrow_frame("address", [{**ADDRESS, "country": "JP"}], struct)
