@@ -247,6 +247,14 @@ Type aliases keep long keys short:
 
 On Python 3.12 and later, ``type IdKey = Key[Literal["id"]]`` works as well.
 
+.. note::
+
+   Strings that differ only after a NUL character (``"\x00"``), such as ``"a\x00b"`` and
+   ``"a\x00c"``, are different keys on every pandas version, although pandas 2 hashes strings
+   only up to their first NUL. A ``Categorical`` column on pandas 2 is an exception that pavise
+   cannot work around: pandas merges such strings into one category when the column is made, so
+   the column already holds equal values.
+
 Type Checking
 ~~~~~~~~~~~~~
 
