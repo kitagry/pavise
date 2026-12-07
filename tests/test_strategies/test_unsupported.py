@@ -4,8 +4,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal, Protocol
 
-import pandas as pd
-import polars as pl
 import pytest
 from hypothesis.errors import InvalidArgument
 
@@ -18,10 +16,6 @@ from pavise.validators import (
     Range,
     Unique,
 )
-
-
-class IndexSchema(Protocol):
-    __index__: int
 
 
 class ListSchema(Protocol):
@@ -43,14 +37,6 @@ class UnionSchema(Protocol):
 
 class AnySchema(Protocol):
     value: Any
-
-
-class PandasDtypeSchema(Protocol):
-    value: pd.Int32Dtype
-
-
-class PolarsDtypeSchema(Protocol):
-    value: pl.Int32
 
 
 class EmptyRangeSchema(Protocol):
@@ -117,13 +103,10 @@ class UniqueBoolSchema(Protocol):
 @pytest.mark.parametrize(
     ("schema", "message"),
     [
-        (IndexSchema, r"'__index__'"),
         (ListSchema, r"'tags'.*list"),
         (StructSchema, r"'point'.*Point"),
         (UnionSchema, r"'value'.*int \| str"),
         (AnySchema, r"'value'.*Any"),
-        (PandasDtypeSchema, r"'value'.*Int32Dtype"),
-        (PolarsDtypeSchema, r"'value'.*Int32"),
         (EmptyRangeSchema, r"'value'.*no value"),
         (EmptyFloatRangeSchema, r"'value'.*no value"),
         (NoAllowedValueSchema, r"'value'.*no value"),

@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import pandas as pd
+import polars as pl
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
@@ -32,9 +33,31 @@ def is_null_or_lucky(value: Any) -> bool:
     return bool(pd.isna(value)) or hash(value) % 3 != 0
 
 
+# Dtypes that can stand for each Python type, written as classes so that they take "| None"
+DTYPES: dict[str, dict[Any, list[Any]]] = {
+    "pandas": {
+        int: [pd.Int8Dtype, pd.Int32Dtype, pd.Int64Dtype, pd.UInt16Dtype],
+        float: [pd.Float32Dtype, pd.Float64Dtype],
+        bool: [pd.BooleanDtype],
+        str: [pd.StringDtype],
+    },
+    "polars": {
+        int: [pl.Int8, pl.Int16, pl.Int64, pl.UInt32],
+        float: [pl.Float32, pl.Float64],
+        bool: [pl.Boolean],
+        str: [pl.String, pl.Categorical],
+        date: [pl.Date],
+        datetime: [pl.Datetime],
+        timedelta: [pl.Duration],
+    },
+}
+
+
 @st.composite
-def column_types(draw: st.DrawFn, backend: Backend) -> Any:
-    kind: Any = draw(st.sampled_from([*ORDERED_VALUES, str, bool, Literal]))
+def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
+    kinds: list[Any] = [*ORDERED_VALUES, str, bool]
+    # pavise does not validate a Literal index
+    kind: Any = draw(st.sampled_from(kinds if index else [*kinds, Literal]))
     validators: list[Any] = []
     if kind is Literal:
         values = draw(st.lists(st.text(max_size=5), min_size=1, max_size=5, unique=True))
@@ -63,6 +86,17 @@ def column_types(draw: st.DrawFn, backend: Backend) -> Any:
         # pandas 3 does not match dates in a date column: https://github.com/kitagry/pavise/issues/134
         elif kind is not date and draw(st.booleans()):
             validators.append(In([low, high]))
+    if index:
+        # pavise validates the pandas index against Python types only
+        dtypes: list[Any] = []
+    else:
+        dtypes = DTYPES[backend].get(base, [])
+        if validators:
+            # pavise cannot apply string validators to a Categorical column:
+            # https://github.com/kitagry/pavise/issues/152
+            dtypes = [dtype for dtype in dtypes if dtype is not pl.Categorical]
+    if dtypes and draw(st.booleans()):
+        base = draw(st.sampled_from(dtypes))
     # polars fails on Custom over an empty or all-null column:
     # https://github.com/kitagry/pavise/issues/148
     custom = backend == "pandas" and draw(st.booleans())
@@ -88,7 +122,10 @@ def column_types(draw: st.DrawFn, backend: Backend) -> Any:
 def test_generated_dataframes_validate_for_random_schemas(backend: Backend, data: st.DataObject):
     types = data.draw(st.lists(column_types(backend), min_size=1, max_size=4))
     types = [NotRequiredColumn[t] if data.draw(st.booleans()) else t for t in types]
-    schema = make_dataclass("Schema", [(f"c{i}", t) for i, t in enumerate(types)])
+    fields = [(f"c{i}", t) for i, t in enumerate(types)]
+    if data.draw(st.booleans()):
+        fields.insert(0, ("__index__", data.draw(column_types(backend, index=True))))
+    schema = make_dataclass("Schema", fields)
     if len(types) >= 2 and data.draw(st.booleans()):
         names = [f"c{i}" for i in range(len(types))]
         key = data.draw(st.lists(st.sampled_from(names), min_size=2, max_size=3, unique=True))
@@ -99,8 +136,13 @@ def test_generated_dataframes_validate_for_random_schemas(backend: Backend, data
     try:
         strategy = dataframes(schema, backend, max_rows=200)
     except InvalidArgument as e:
-        # Bounds such as Gt(1) and Lt(2) on an int column leave no value
-        assume("no value satisfies" not in str(e))
+        # Bounds such as Gt(1) and Lt(2) on an int column leave no value, and Unique on
+        # single-precision floats, or keys over them, are not generated
+        assume(
+            "no value satisfies" not in str(e)
+            and "Unique on a Float32" not in str(e)
+            and "single-precision" not in str(e)
+        )
         raise
     # The strategy validates what it generates, so a broken DataFrame raises here
     try:

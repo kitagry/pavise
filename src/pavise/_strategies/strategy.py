@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Collection, Mapping
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 import numpy as np
@@ -82,7 +83,7 @@ def dataframes(
     if max_rows < min_rows:
         raise InvalidArgument(f"max_rows={max_rows} must be at least min_rows={min_rows}")
     overridden = set(overrides or {})
-    frame = _settle(plan_frame(schema, overrides), backend)
+    frame = _settle(plan_frame(schema, overrides, backend), backend)
     capacity = _row_capacity(frame, backend, min_rows)
     if capacity < max_rows:
         max_rows = int(capacity)
@@ -204,12 +205,18 @@ def _draw_pool(
 def _accepted_pool(plan: ColumnPlan, backend: Backend, values: list[Any]) -> np.ndarray:
     converted = []
     for value in values:
+        if plan.time_zone is not None and isinstance(value, datetime) and value.tzinfo is not None:
+            # Values of a column in a time zone are generated as naive datetimes read as UTC
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
         unit = convert_value(plan.kind, value)
         if unit is None:
             raise InvalidArgument(
                 f"column {plan.name!r}: its override produced {value!r}, which a {plan.kind} "
                 "column cannot hold"
             )
+        if plan.step > 1:
+            # A column in milliseconds or seconds holds whole units: finer ones are cut off
+            unit = unit // plan.step * plan.step
         if within(plan, unit) and (plan.choices is None or unit in plan.choices):
             converted.append(unit)
     if plan.unique:
@@ -263,7 +270,7 @@ def generate(
     _check_backend(backend)
     if rows < 0:
         raise InvalidArgument(f"rows={rows} must be at least 0")
-    frame = _settle(plan_frame(schema), backend)
+    frame = _settle(plan_frame(schema, None, backend), backend)
     for plan in frame.columns:
         if plan.pool is not None:
             raise InvalidArgument(

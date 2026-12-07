@@ -162,6 +162,11 @@ def _values(plan: ColumnPlan, n: int, rng: Streams, edges: bool) -> np.ndarray:
         at = rng(_EDGE_AT).random(n) < EDGE_RATE
         picks = rng(_EDGE_PICK).integers(0, len(candidates), n)
         values[at] = candidates[picks[at]]
+    if plan.step > 1:
+        # Down to a multiple of the step; low is one, so values stay within the bounds
+        units = values.astype(np.int64)
+        units = int(plan.low) + (units - int(plan.low)) // plan.step * plan.step
+        values = units.astype(values.dtype)
     return values
 
 
@@ -258,7 +263,8 @@ def all_values(plan: ColumnPlan) -> np.ndarray:
         return np.array([False, True])
     if plan.kind == "float":
         return _floats_at(order + float_ordinal(plan.low))
-    return (order + int(plan.low)).astype(np.int64).astype(_DTYPES.get(plan.kind, np.int64))
+    values = order * plan.step + int(plan.low)
+    return values.astype(np.int64).astype(_DTYPES.get(plan.kind, np.int64))
 
 
 def to_units(plan: ColumnPlan, values: np.ndarray) -> list[Any]:
