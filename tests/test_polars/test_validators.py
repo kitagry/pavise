@@ -162,6 +162,31 @@ def test_in_validator_on_object_column_compares_unhashable_values():
     )
 
 
+@pytest.mark.parametrize(
+    ("annotation", "values"),
+    [
+        pytest.param(Annotated[str | None, In(["a", "b"])], ["a", None, "b"], id="str-none"),
+        pytest.param(Annotated[float | None, In([1.0, 2.0])], [1.0, None], id="float-null"),
+        pytest.param(Annotated[int | None, In([1, 2])], [1, None, 2], id="int-null"),
+    ],
+)
+def test_in_validator_ignores_null_in_optional_column(annotation: Any, values: list[Any]) -> None:
+    """In validator skips nulls in Optional columns like the comparison validators do"""
+    schema = type("Schema", (), {"__annotations__": {"v": annotation}})
+    df = pl.DataFrame({"v": values})
+    DataFrame[schema](df)
+
+
+def test_in_validator_still_rejects_null_in_non_optional_column() -> None:
+    """Nulls in a non-Optional column are rejected by the null check, not by In"""
+
+    class Schema(Protocol):
+        v: Annotated[str, In(["a"])]
+
+    with pytest.raises(ValidationError, match="v.*non-optional but contains null"):
+        DataFrame[Schema](pl.DataFrame({"v": ["a", None]}))
+
+
 def test_regex_validator_accepts_matching_values():
     """Regex validator accepts values that match the pattern"""
     df = pl.DataFrame({"email": ["user@example.com", "test@test.org", "admin@company.co.jp"]})

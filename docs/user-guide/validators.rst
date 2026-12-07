@@ -157,6 +157,8 @@ Validates that column values are within a set of allowed values.
        status: Annotated[str, In(["pending", "approved", "rejected"])]
        priority: Annotated[int, In([1, 2, 3, 4, 5])]
 
+As with ``Range``, null values in ``Optional`` columns are not checked.
+
 Error message example:
 
 .. code-block:: text
