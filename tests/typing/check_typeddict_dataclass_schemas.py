@@ -7,9 +7,9 @@ the error there, the ignore becomes unnecessary and pyright fails.
 """
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, NotRequired, Protocol
 
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from pavise.checks import Key, UniqueKeys
 from pavise.pandas import DataFrame

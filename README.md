@@ -129,7 +129,7 @@ pip install "pavise[all]"
 pip install "pavise[pandas,hypothesis]"
 ```
 
-pavise supports Python 3.10 and later. The pandas backend requires pandas 2.2.0 or later, and the polars backend requires polars 1.0.0 or later.
+pavise supports Python 3.11 and later. The pandas backend requires pandas 2.2.0 or later, and the polars backend requires polars 1.0.0 or later.
 
 ## 📖 Usage
 
@@ -464,6 +464,6 @@ tox -e lint
 # Run type checking
 tox -e type
 
-# Available Python versions: py310, py311, py312, py313, py314
+# Available Python versions: py311, py312, py313, py314
 # Available backends: pandas, polars, all
 ```

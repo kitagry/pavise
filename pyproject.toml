@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "pavise"
 description = "DataFrame validation library using Python Protocol for structural subtyping"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -36,7 +36,7 @@ all = [
 ]
 hypothesis = [
     "hypothesis>=6.70.0",
-    "numpy>=1.22.4",
+    "numpy>=1.23.2",
 ]
 docs = [
     "sphinx>=5.0.0",
@@ -52,7 +52,7 @@ dev = [
     "polars>=1.0.0",
     "pyarrow>=10.0.0",
     "hypothesis>=6.70.0",
-    "numpy>=1.22.4",
+    "numpy>=1.23.2",
     "sphinx>=5.0.0",
     "sphinx-rtd-theme>=1.0.0",
 ]
@@ -71,13 +71,13 @@ pythonpath = ["src"]
 filterwarnings = ["ignore:unique\\(\\) is deprecated:DeprecationWarning"]
 
 [tool.pyright]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 reportUnknownParameterType = "error"
 reportUnnecessaryTypeIgnoreComment = "error"
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP"]
@@ -87,3 +87,8 @@ ignore = []
 # Test files need to test both Union[X, Y] and X | Y syntax
 "tests/test_pandas/test_dataframe.py" = ["UP007", "UP045"]
 "tests/test_polars/test_dataframe.py" = ["UP007", "UP045"]
+# TODO: drop once the open PRs touching these files are merged, and use datetime.UTC there
+"src/pavise/_strategies/strategy.py" = ["UP017"]
+"tests/test_pandas/test_validators.py" = ["UP017"]
+"tests/test_strategies/test_index_dtypes.py" = ["UP017"]
+"tests/test_strategies/test_unsupported.py" = ["UP017"]

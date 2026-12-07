@@ -5,11 +5,10 @@ A line expected to fail carries ``# pyright: ignore[<rule>]``; if pyright stops 
 the error there, the ignore becomes unnecessary and pyright fails.
 """
 
-from typing import Protocol
+from typing import Protocol, assert_type
 
 from hypothesis import given
 from hypothesis.strategies import SearchStrategy
-from typing_extensions import assert_type
 
 from pavise.pandas import DataFrame as PandasDataFrame
 from pavise.polars import DataFrame as PolarsDataFrame

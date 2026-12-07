@@ -251,8 +251,7 @@ A column annotated with a dtype gets values of the matching Python type, then th
      - ``Date``, ``Duration``
 
 A dtype can be written as the class (``pd.Int8Dtype``, ``pl.Datetime``) or as an instance
-(``pd.StringDtype("pyarrow")``, ``pl.Datetime("ms", "UTC")``); before Python 3.11,
-``Annotated`` takes only the class. Unsigned 64-bit integers are
+(``pd.StringDtype("pyarrow")``, ``pl.Datetime("ms", "UTC")``). Unsigned 64-bit integers are
 generated up to 2\ :sup:`63` - 1. Other dtypes are rejected, and so are:
 
 - ``Unique`` or a unique key over a single-precision column (``Float32Dtype``, ``Float32``),

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, ClassVar, Literal, Optional, Protocol, TypedDict, Union, cast
 
 import pandas as pd
@@ -1035,7 +1035,7 @@ def _arrow_temporal_dtype(arrow_type: str) -> Any:
         pytest.param(
             datetime,
             "timestamp_tz",
-            datetime(2021, 1, 1, tzinfo=timezone.utc),
+            datetime(2021, 1, 1, tzinfo=UTC),
             id="datetime-timestamp-tz",
         ),
         pytest.param(timedelta, "duration", timedelta(seconds=1), id="timedelta-duration"),

@@ -1,9 +1,8 @@
 from dataclasses import dataclass
-from typing import Annotated, Any, ClassVar, Literal, NamedTuple, Protocol, TypedDict
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NotRequired, Protocol, TypedDict
 
 import polars as pl
 import pytest
-from typing_extensions import NotRequired
 
 from pavise.checks import dataframe_check
 from pavise.exceptions import ValidationError
@@ -360,7 +359,7 @@ class ForwardRefHistorySchema(Protocol):
 
 
 def test_list_of_forward_referenced_struct() -> None:
-    """Python 3.10's get_type_hints leaves the string inside list[...] unresolved"""
+    """A struct referenced by a string inside list[...]"""
     df = pl.DataFrame({"history": [[{"city": "Tokyo", "zip": 1}]]})
     with pytest.raises(ValidationError, match=r"Column 'history\[\].zip': expected str"):
         DataFrame[ForwardRefHistorySchema](df)

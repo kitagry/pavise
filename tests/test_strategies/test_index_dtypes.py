@@ -23,15 +23,8 @@ QUICK = settings(max_examples=50, database=None, deadline=None)
 
 
 def annotated(dtype: Any, *metadata: Any) -> Any:
-    """``Annotated[dtype, *metadata]``, skipping the test where Python cannot write it.
-
-    Before Python 3.11, Annotated takes only callables, so no dtype instance such as
-    ``pl.Datetime("ms")``.
-    """
-    try:
-        return Annotated[(dtype, *metadata)]
-    except TypeError:
-        pytest.skip("Python 3.10's Annotated does not take a dtype instance")
+    """``Annotated[dtype, *metadata]``; dtype may be an instance like ``pl.Datetime("ms")``."""
+    return Annotated[(dtype, *metadata)]
 
 
 def resolve(schema: Any) -> type:

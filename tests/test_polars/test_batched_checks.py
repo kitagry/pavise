@@ -115,7 +115,7 @@ def test_dtype_annotation_reports_what_the_validator_alone_does(
 ) -> None:
     series = pl.Series("c", values, dtype=dtype)
     expected = _expected_error(series, validator)
-    # The class, since Python 3.10 accepts only types in Annotated; it equals every instance
+    # The class, which equals every instance
     schema = _schema(Annotated[type(dtype), validator])
 
     if expected is None:
