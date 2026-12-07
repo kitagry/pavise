@@ -113,6 +113,101 @@ def test_in_validator_still_rejects_null_in_non_optional_column() -> None:
         DataFrame[Schema](pd.DataFrame({"v": ["a", None]}))
 
 
+_DAY = date(2024, 1, 1)
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize("unit", ["s", "us", "ns"])
+@pytest.mark.parametrize("py_type", [date, datetime])
+def test_in_validator_matches_a_date_with_midnight_on_a_datetime64_column(
+    unit: str, py_type: type
+) -> None:
+    """A date in In is midnight of that day on a datetime64 column, as a date bound is"""
+    schema = type("Schema", (), {"__annotations__": {"v": Annotated[py_type, In([_DAY])]}})
+    df = pd.DataFrame({"v": pd.Series([datetime(2024, 1, 1)], dtype=f"datetime64[{unit}]")})
+    DataFrame[schema](df)
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+def test_in_validator_rejects_other_times_of_an_allowed_date() -> None:
+    """Only midnight matches a date; other times of the day do not"""
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In([_DAY])]
+
+    df = pd.DataFrame({"v": [datetime(2024, 1, 1), datetime(2024, 1, 1, 12)]})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[Schema](df)
+    assert exc_info.value.invalid_samples == [(1, datetime(2024, 1, 1, 12))]
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([datetime(2024, 1, 1)], id="datetime"),
+        pytest.param([pd.Timestamp(2024, 1, 1)], id="Timestamp"),
+        pytest.param([np.datetime64("2024-01-01T00:00")], id="datetime64"),
+        # out of the nanosecond range, so it must not stop the other values from matching
+        pytest.param([date(1, 1, 1), _DAY], id="out-of-bounds-date"),
+        pytest.param([None, _DAY], id="none"),
+    ],
+)
+def test_in_validator_matches_datetime_values_on_a_datetime64_column(allowed: list[Any]) -> None:
+    class Schema(Protocol):
+        v: Annotated[date | None, In(allowed)]
+
+    DataFrame[Schema](pd.DataFrame({"v": pd.to_datetime([datetime(2024, 1, 1), None])}))
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param(["2024-01-01"], id="str"),
+        pytest.param([20240101], id="int"),
+    ],
+)
+def test_in_validator_never_matches_non_datetime_values_on_a_datetime64_column(
+    allowed: list[Any],
+) -> None:
+    """Values that are not dates or datetimes never match, whatever pandas could cast them to"""
+
+    class Schema(Protocol):
+        v: Annotated[date, In(allowed)]
+
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](pd.DataFrame({"v": pd.to_datetime(["2024-01-01"])}))
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([_DAY], id="date"),
+        pytest.param([datetime(2024, 1, 1)], id="naive-datetime"),
+        pytest.param(["2024-01-01"], id="str"),
+    ],
+)
+def test_in_validator_never_matches_naive_values_on_a_tz_aware_column(allowed: list[Any]) -> None:
+    """A naive value names no instant, so it matches no value of a tz-aware column"""
+
+    class Schema(Protocol):
+        v: Annotated[datetime, In(allowed)]
+
+    df = pd.DataFrame({"v": pd.to_datetime(["2024-01-01"]).tz_localize("UTC")})
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](df)
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+def test_in_validator_matches_aware_values_on_a_tz_aware_column() -> None:
+    class Schema(Protocol):
+        v: Annotated[datetime, In([datetime(2024, 1, 1, 9, tzinfo=timezone(timedelta(hours=9)))])]
+
+    DataFrame[Schema](pd.DataFrame({"v": pd.to_datetime(["2024-01-01"]).tz_localize("UTC")}))
+
+
 def test_regex_validator_accepts_matching_values():
     """Regex validator accepts values that match the pattern"""
     df = pd.DataFrame({"email": ["user@example.com", "test@test.org", "admin@company.co.jp"]})
