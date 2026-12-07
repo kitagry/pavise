@@ -31,6 +31,7 @@ from pavise._polars.validator_impl import (
     MAX_SAMPLE_SIZE,
     apply_validator,
     column_values,
+    comparable_columns,
     get_invalid_samples,
     is_in_expr,
     is_in_values,
@@ -175,8 +176,13 @@ def _build_batch_plan(
                 plan.append(((col_name, i), expr))
 
     for i, check in enumerate(dataframe_checks):
+        # Nested keys need comparable_columns, which no expression can build
         if isinstance(check, UniqueCheck) and all(
-            c in dtypes and dtypes[c] != pl.Object and not is_pattern(c) for c in check.columns
+            c in dtypes
+            and dtypes[c] != pl.Object
+            and not dtypes[c].is_nested()
+            and not is_pattern(c)
+            for c in check.columns
         ):
             plan.append(((None, i), ~pl.struct(list(check.columns)).is_duplicated().any()))
 
@@ -206,21 +212,31 @@ def _run_unique_check(df: pl.DataFrame, check: UniqueCheck) -> None:
     if not all(c in df.columns for c in columns):
         return
 
-    # Taken by exact name: pl.struct reads a name like "^a$" as a pattern. Nesting the key
-    # columns in a struct also keeps their names from clashing with the helpers.
-    keys = _exact_columns(df, columns).to_struct("key")
+    # Compared on comparable_columns, so nested keys are judged as Unique judges them whatever
+    # the polars version. Their names are positions, which cannot clash with the helpers.
+    keys = pl.DataFrame(
+        [
+            column
+            for i, name in enumerate(columns)
+            for column in comparable_columns(df.get_column(name), str(i))
+        ]
+    )
     duplicated = keys.is_duplicated()
     if not duplicated.any():
         return
 
     groups = (
-        pl.DataFrame([keys.filter(duplicated), duplicated.arg_true().alias("row")])
-        .group_by("key", maintain_order=True)
+        keys.filter(duplicated)
+        .with_columns(duplicated.arg_true().alias("row"))
+        .group_by(keys.columns, maintain_order=True)
         .agg(pl.col("row").head(MAX_SAMPLE_SIZE), pl.len().alias("count"))
     )
+    # Shown from the key columns themselves, taken by exact name: pl.struct would read a name
+    # like "^a$" as a pattern
+    values = _exact_columns(df, columns)
     duplicates = [
-        (group["key"], group["row"], group["count"])
-        for group in groups.head(MAX_SAMPLE_SIZE).iter_rows(named=True)
+        (values.row(rows[0], named=True), rows, count)
+        for rows, count in groups.select("row", "count").head(MAX_SAMPLE_SIZE).iter_rows()
     ]
     raise ValidationError.new_with_duplicate_keys(check.columns, duplicates, groups.height)
 

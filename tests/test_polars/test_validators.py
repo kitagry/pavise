@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Protocol
 
@@ -1083,3 +1083,156 @@ def test_validator_error_on_a_column_named_like_the_sample_row_index():
     with pytest.raises(ValidationError) as exc_info:
         DataFrame[RowNamedSchema](pl.DataFrame({"__row__": [1, -1]}))
     assert exc_info.value.invalid_samples == [(1, -1)]
+
+
+# polars 1.x cannot check nested values for duplicates as a Series, and fails or panics on
+# fixed-size arrays and on lists of structs; every version must give polars 2.2's judgement
+
+
+def test_unique_validator_accepts_distinct_arrays():
+    df = pl.DataFrame({"v": pl.Series([[1, 2], [1, 3]], dtype=pl.Array(pl.Int64, 2))})
+    result = DataFrame[AnyValueSchema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+def test_unique_validator_rejects_duplicate_arrays():
+    df = pl.DataFrame({"v": pl.Series([[1, 2], [1, 3], [1, 2]], dtype=pl.Array(pl.Int64, 2))})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert exc_info.value.invalid_samples == [(0, [1, 2]), (2, [1, 2])]
+
+
+def test_unique_validator_rejects_duplicate_nested_arrays():
+    dtype = pl.Array(pl.Array(pl.Int64, 1), 2)
+    df = pl.DataFrame({"v": pl.Series([[[1], [2]], [[1], [3]], [[1], [2]]], dtype=dtype)})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 2]
+
+
+def test_unique_validator_accepts_distinct_structs_with_array_field():
+    struct = pl.Struct({"x": pl.Array(pl.Int64, 2)})
+    df = pl.DataFrame({"v": pl.Series([{"x": [1, 2]}, {"x": [1, 3]}], dtype=struct)})
+    result = DataFrame[AnyValueSchema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+def test_unique_validator_rejects_duplicate_structs_with_array_field():
+    struct = pl.Struct({"x": pl.Array(pl.Int64, 2)})
+    df = pl.DataFrame({"v": pl.Series([{"x": [1, 2]}, {"x": [1, 3]}, {"x": [1, 2]}], dtype=struct)})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 2]
+
+
+def test_unique_validator_rejects_duplicate_lists():
+    df = pl.DataFrame({"v": pl.Series([[1], [2], None, [1], None], dtype=pl.List(pl.Int64))})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert exc_info.value.invalid_samples == [(0, [1]), (2, None), (3, [1]), (4, None)]
+
+
+def test_unique_validator_rejects_lists_with_repeated_nan():
+    """NaN counts as equal to itself inside a list too"""
+    df = pl.DataFrame({"v": pl.Series([[float("nan")], [1.0], [float("nan")]])})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 2]
+
+
+def test_unique_validator_accepts_distinct_lists_of_arrays():
+    dtype = pl.List(pl.Array(pl.Int64, 2))
+    df = pl.DataFrame({"v": pl.Series([[[1, 2]], [[1, 3]], []], dtype=dtype)})
+    result = DataFrame[AnyValueSchema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+def test_unique_validator_rejects_duplicate_lists_of_arrays():
+    dtype = pl.List(pl.Array(pl.Int64, 2))
+    df = pl.DataFrame({"v": pl.Series([[[1, 2]], [[1, 3]], [[1, 2]]], dtype=dtype)})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 2]
+
+
+def test_unique_validator_accepts_distinct_lists_of_structs():
+    df = pl.DataFrame({"v": pl.Series([[{"a": 1}], [{"a": 2}], [{"a": 1}, {"a": 2}]])})
+    result = DataFrame[AnyValueSchema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+def test_unique_validator_rejects_duplicate_lists_of_structs():
+    df = pl.DataFrame({"v": pl.Series([[{"a": 1}], [{"a": 2}], [{"a": 1}]])})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert exc_info.value.invalid_samples == [(0, [{"a": 1}]), (2, [{"a": 1}])]
+
+
+def test_unique_validator_rejects_lists_of_structs_with_repeated_nan():
+    nan = float("nan")
+    df = pl.DataFrame({"v": pl.Series([[{"a": nan}], [{"a": 1.0}], [{"a": nan}]])})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 2]
+
+
+@requires_struct_validity
+def test_unique_validator_tells_null_struct_from_all_null_struct_in_list():
+    struct = pl.Struct({"a": pl.Int64})
+    df = pl.DataFrame({"v": pl.Series([[{"a": None}], [None]], dtype=pl.List(struct))})
+    result = DataFrame[AnyValueSchema](df)
+    assert isinstance(result, pl.DataFrame)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pl.List(pl.Date),
+        pl.List(pl.Datetime("ns", "UTC")),
+        pl.List(pl.Duration("us")),
+        pl.Array(pl.Date, 1),
+        pl.List(pl.Enum(["x", "y"])),
+    ],
+)
+def test_unique_validator_rejects_duplicate_lists_of_temporal_and_enum_values(
+    dtype: pl.List | pl.Array,
+) -> None:
+    first, second = {
+        pl.Date: (date(2020, 1, 1), date(2021, 1, 1)),
+        pl.Datetime: (
+            datetime(2020, 1, 1, tzinfo=UTC),
+            datetime(2021, 1, 1, tzinfo=UTC),
+        ),
+        pl.Duration: (timedelta(days=1), timedelta(days=2)),
+        pl.Enum: ("x", "y"),
+    }[dtype.inner.base_type()]
+    df = pl.DataFrame({"v": pl.Series([[first], [second], [first], None], dtype=dtype)})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 2]
+
+
+def test_unique_validator_rejects_duplicate_lists_of_nulls():
+    df = pl.DataFrame({"v": pl.Series([[None], [], [None], None], dtype=pl.List(pl.Null))})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [0, 2]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "data"),
+    [
+        (pl.List(pl.List(pl.Datetime("ns"))), [[[0]], [[1]], [[1]]]),
+        (pl.List(pl.Struct({"a": pl.Duration("ns")})), [[{"a": 0}], [{"a": 1}], [{"a": 1}]]),
+        (pl.List(pl.Struct({"a": pl.Time})), [[{"a": 0}], [{"a": 1}], [{"a": 1}]]),
+        (pl.Array(pl.Array(pl.Datetime("ns", "UTC"), 1), 1), [[[0]], [[1]], [[1]]]),
+    ],
+)
+def test_unique_validator_tells_nested_temporal_values_apart_by_a_nanosecond(
+    dtype: pl.DataType, data: list[Any]
+) -> None:
+    """Python datetimes, times and timedeltas stop at microseconds; polars keeps nanoseconds"""
+    df = pl.DataFrame({"v": pl.Series(data).cast(dtype)})
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AnyValueSchema](df)
+    assert [row for row, _ in exc_info.value.invalid_samples] == [1, 2]

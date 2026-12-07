@@ -6,12 +6,15 @@ import operator
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 try:
     import polars as pl
 except ImportError:
     raise ImportError("Polars is not installed. Install it with: pip install pavise[polars]")
+
+if TYPE_CHECKING:
+    from polars._typing import PolarsDataType
 
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
 from pavise._violation import Violation, with_length
@@ -241,13 +244,8 @@ def _find_duplicates(series: "pl.Series") -> Violation | None:
         if mask is None:
             return None
         return Violation(pl.Series(series.name, mask, dtype=pl.Boolean), message)
-    # polars < 2.2 equates a null struct with an all-null one in is_duplicated (and some of
-    # those releases' n_unique disagrees), while pavise counts an all-null struct as a
-    # non-null value.
-    # Comparing the flattened fields next to each level's null flags fixes the judgement
-    # whatever the polars version.
-    if series.dtype == pl.Struct:
-        frame = pl.DataFrame(_struct_columns(series, "0"))
+    if series.dtype.is_nested():
+        frame = pl.DataFrame(comparable_columns(series, "0"))
         if frame.n_unique() == frame.height:
             return None
         return Violation(frame.is_duplicated().alias(series.name), message)
@@ -257,39 +255,104 @@ def _find_duplicates(series: "pl.Series") -> Violation | None:
     return Violation(series.is_duplicated(), message)
 
 
-def _struct_columns(series: "pl.Series", name: str) -> list["pl.Series"]:
-    """Flatten a struct into its leaf fields, with a null flag for every struct level."""
-    if series.dtype != pl.Struct:
-        return [series.alias(name)]
-    # Names come from the field positions, so field names cannot collide once flattened
-    columns = [series.is_null().alias(f"{name}_null")]
-    for i, field in enumerate(series.struct.fields):
-        columns.extend(_struct_columns(series.struct.field(field), f"{name}_{i}"))
-    return columns
+def comparable_columns(series: "pl.Series", name: str) -> list["pl.Series"]:
+    """
+    Columns, named after ``name``, whose rows a DataFrame's ``is_duplicated`` compares as
+    pavise compares the series' values, whatever the polars version.
+
+    Older polars cannot check nested values on their own: polars 1.x has no ``is_duplicated``
+    for a List or Array Series, and even in a DataFrame fails or panics on fixed-size arrays,
+    on lists of temporal values or of nulls, and on lists of lists or structs. polars < 2.2
+    also equates a null struct with an all-null one, while pavise counts an all-null struct as
+    a non-null value. So structs become their leaf fields next to a null flag for every level,
+    arrays and lists of plain values become lists of their physical values, and the other
+    lists and arrays become ids of their Python values. Object values, which polars cannot
+    hash, become ids of their Python values too.
+    """
+    dtype = series.dtype
+    if dtype == pl.Struct:
+        # Names come from the field positions, so field names cannot collide once flattened
+        columns = [series.is_null().alias(f"{name}_null")]
+        for i, field in enumerate(series.struct.fields):
+            columns.extend(comparable_columns(series.struct.field(field), f"{name}_{i}"))
+        return columns
+    if isinstance(dtype, (pl.List, pl.Array)):
+        inner = dtype.inner
+        if inner is None or inner.is_nested() or inner == pl.Null:
+            return [_value_ids(series).alias(name)]
+        return [series.cast(pl.List(inner)).to_physical().alias(name)]
+    if dtype == pl.Object:
+        return [pl.Series(name, _object_ids(series.to_list()), dtype=pl.UInt32)]
+    return [series.alias(name)]
+
+
+def _value_ids(series: "pl.Series") -> "pl.Series":
+    """Number the distinct Python values of ``series``, so that equal values share a number."""
+    # Python datetimes, times and timedeltas stop at microseconds, so values apart by less
+    # would share a number: their integers are compared instead
+    exact = _integer_temporals(series.dtype)
+    if exact != series.dtype:
+        series = series.cast(exact)
+    return pl.Series(_group_ids([_hashable(v) for v in series.to_list()]), dtype=pl.UInt32)
+
+
+def _integer_temporals(dtype: "PolarsDataType") -> "PolarsDataType":
+    """``dtype`` with every temporal type in it replaced by the integer that stores it."""
+    if isinstance(dtype, pl.Struct):
+        return pl.Struct({f.name: _integer_temporals(f.dtype) for f in dtype.fields})
+    if isinstance(dtype, pl.List) and dtype.inner is not None:
+        return pl.List(_integer_temporals(dtype.inner))
+    if isinstance(dtype, pl.Array) and dtype.inner is not None:
+        return pl.Array(_integer_temporals(dtype.inner), dtype.size)
+    if dtype.is_temporal():
+        return pl.Int32() if dtype == pl.Date else pl.Int64()
+    return dtype
+
+
+def _group_ids(keys: list[Any]) -> list[int]:
+    """Number the distinct keys, so that equal keys share a number."""
+    ids: dict[Any, int] = {}
+    try:
+        return [ids.setdefault(key, len(ids)) for key in keys]
+    except TypeError:
+        pass
+    # Unhashable values such as lists and dicts can only be grouped by equality
+    groups: list[Any] = []
+    group_ids = []
+    for key in keys:
+        group_id = next((i for i, g in enumerate(groups) if g == key), len(groups))
+        if group_id == len(groups):
+            groups.append(key)
+        group_ids.append(group_id)
+    return group_ids
+
+
+def _hashable(value: Any) -> Any:
+    """A hashable stand-in for a nested value, equal for values polars counts as equal."""
+    if isinstance(value, list):
+        return tuple(_hashable(v) for v in value)
+    if isinstance(value, dict):
+        # Field order is fixed by the dtype, so the values alone tell structs apart
+        return (dict, tuple(_hashable(v) for v in value.values()))
+    # NaN is never equal to itself in Python; key it as one value, as polars does
+    if isinstance(value, float) and math.isnan(value):
+        return _NAN
+    return value
+
+
+def _object_ids(values: list[Any]) -> list[int]:
+    """Number the distinct Python values, as polars cannot hash Object values."""
+    # NaN is never equal to itself in Python; key it as one value, as polars and pandas do
+    return _group_ids([_NAN if isinstance(v, float) and math.isnan(v) else v for v in values])
 
 
 def _object_duplicate_mask(values: list[Any]) -> list[bool] | None:
     """Return which values occur more than once, or None if all are distinct."""
-    # NaN is never equal to itself in Python; key it as one value, as polars and pandas do
-    keys = [_NAN if isinstance(v, float) and math.isnan(v) else v for v in values]
-    try:
-        counts = Counter(keys)
-    except TypeError:
-        # Unhashable values such as lists and dicts can only be grouped by equality
-        groups: list[Any] = []
-        group_ids = []
-        for key in keys:
-            group_id = next((i for i, g in enumerate(groups) if g == key), len(groups))
-            if group_id == len(groups):
-                groups.append(key)
-            group_ids.append(group_id)
-        if len(groups) == len(keys):
-            return None
-        sizes = Counter(group_ids)
-        return [sizes[i] > 1 for i in group_ids]
-    if len(counts) == len(keys):
+    group_ids = _object_ids(values)
+    sizes = Counter(group_ids)
+    if len(sizes) == len(group_ids):
         return None
-    return [counts[k] > 1 for k in keys]
+    return [sizes[i] > 1 for i in group_ids]
 
 
 def _find_regex(series: "pl.Series", validator: Regex, col_name: str) -> Violation:
