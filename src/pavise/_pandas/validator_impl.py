@@ -1,11 +1,13 @@
 """Pandas-specific validator implementations."""
 
 import functools
+import math
 import numbers
 import operator
 import re
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -359,18 +361,55 @@ def _compare(
             # Converting inside the try: pandas 1.x cannot represent dates outside the
             # nanosecond range and raises OutOfBoundsDatetime
             return op(series, pd.Timestamp(bound))
+        compared = _bound_in_float_precision(series, bound)
         try:
-            return op(series, bound)
+            return op(series, compared)
         except OverflowError:
-            # pyarrow converts an integer bound to int64 even for uint64 and float columns,
-            # whose values can lie beyond it; Python compares the values with it exactly
-            return op(series.astype(object), bound)
+            # pyarrow converts an integer bound to int64 even for uint64 columns, whose values
+            # can lie beyond it; Python compares the values with it exactly
+            return op(series.astype(object), compared)
     except (TypeError, pd.errors.OutOfBoundsDatetime) as e:
         raise ValidationError(
             f"{type(validator).__name__} bound {bound!r} cannot be compared with "
             f"{series.dtype} values",
             column_name=col_name,
         ) from e
+
+
+def _bound_in_float_precision(series: pd.Series, bound: Any) -> Any:
+    """
+    A real bound rounded to the precision of a float column, or the bound as it is.
+
+    polars compares a float column with its bounds rounded to the column's precision. pandas
+    leaves the precision to numpy, pyarrow or Python: a single-precision column is compared
+    in double precision with a pyarrow column, on numpy < 2 with an integer or a float beyond
+    3.4e38, and exactly with a Decimal or a Fraction, as is a double-precision column
+    (https://github.com/kitagry/pavise/issues/163). Rounding first makes every comparison
+    exact, so all of them agree with polars.
+    """
+    if (
+        not isinstance(bound, (numbers.Real, Decimal))
+        # numpy registers timedelta64 as an integer, and float() reads one in a fine unit as
+        # a plain count, which would compare it with numbers it cannot be compared with
+        or isinstance(bound, np.timedelta64)
+        or not pd.api.types.is_float_dtype(series.dtype)
+    ):
+        return bound
+    try:
+        value = float(bound)
+    except OverflowError:
+        # Such as integers and Fractions beyond the double range; numbers.Real declares no
+        # comparison with an int, though every real number supports one
+        value = math.inf if bound > 0 else -math.inf  # pyright: ignore[reportOperatorIssue]
+    except ValueError as e:
+        # A signaling Decimal NaN raises InvalidOperation in any comparison; polars reports it
+        # as a bound it cannot compare, so report it the same way
+        raise TypeError(f"{bound!r} cannot be compared with floats") from e
+    # Masked and pyarrow float dtypes name their numpy counterpart in numpy_dtype
+    float_type = getattr(series.dtype, "numpy_dtype", series.dtype).type
+    # A bound beyond the column's range rounds to an infinity, without numpy warning of it
+    with np.errstate(over="ignore"):
+        return float(float_type(value))
 
 
 def _outside_integer_dtype(series: pd.Series, bound: Any) -> bool:

@@ -1,6 +1,9 @@
+import math
+import warnings
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
 from typing import Annotated, Any, Protocol
 
 import numpy as np
@@ -1368,3 +1371,135 @@ def test_unique_validator_reports_every_row_of_repeated_nulls():
         "  Row 1: <NA>\n"
         "  Row 3: <NA>"
     )
+
+
+# Bounds on float columns are rounded to the column's precision before comparing, as polars
+# does, whatever the numpy, pandas or pyarrow version and the bound's type:
+# https://github.com/kitagry/pavise/issues/163
+FLOAT32_MAX = float(np.finfo(np.float32).max)
+FLOAT32_TENTH = float(np.float32(0.1))  # 0.10000000149..., above 0.1
+# Halfway between the largest float32 and the next power of two, so it rounds to infinity
+HALFWAY_TO_INFINITY = 3.4028235677973366e38
+# Below the largest float32, where numpy < 2 used to compare a Python float unrounded
+NEAR_FLOAT32_MAX = 3.4024096038173265e38
+NEAR_FLOAT32_MAX_ROUNDED = float(np.float32(NEAR_FLOAT32_MAX))  # below NEAR_FLOAT32_MAX
+
+FLOAT_BOUND_CASES = [
+    # (bound, value, whether the value passes once the bound is rounded)
+    pytest.param(Le(0.1), FLOAT32_TENTH, True, id="float"),
+    pytest.param(Lt(0.1), FLOAT32_TENTH, False, id="strict-float"),
+    pytest.param(Le(np.float64(0.1)), FLOAT32_TENTH, True, id="numpy-float64"),
+    pytest.param(Ge(2**24 + 1), 2.0**24, True, id="int"),
+    pytest.param(Gt(2**24 + 1), 2.0**24, False, id="strict-int"),
+    # Bound names neither numpy numbers nor Fraction, which pavise accepts at runtime
+    pytest.param(Ge(np.int64(2**24 + 1)), 2.0**24, True, id="numpy-int64"),  # pyright: ignore[reportArgumentType]
+    pytest.param(Le(Decimal("0.1")), FLOAT32_TENTH, True, id="decimal"),
+    pytest.param(Lt(Decimal("0.1")), FLOAT32_TENTH, False, id="strict-decimal"),
+    pytest.param(Le(Fraction(1, 10)), FLOAT32_TENTH, True, id="fraction"),  # pyright: ignore[reportArgumentType]
+    pytest.param(Ge(math.nextafter(FLOAT32_MAX, math.inf)), FLOAT32_MAX, True, id="above-max"),
+    pytest.param(Ge(NEAR_FLOAT32_MAX), NEAR_FLOAT32_MAX_ROUNDED, True, id="near-max"),
+    pytest.param(Le(HALFWAY_TO_INFINITY), math.inf, True, id="to-infinity"),
+    pytest.param(Range(-HALFWAY_TO_INFINITY, 0.0), -math.inf, True, id="range-to-infinity"),
+    pytest.param(Ge(2**128 - 2**103), FLOAT32_MAX, False, id="int-to-infinity"),
+    pytest.param(Le(10**400), math.inf, True, id="int-beyond-float64"),
+    pytest.param(Ge(-(10**400)), -math.inf, True, id="negative-int-beyond-float64"),
+]
+
+
+def _float32_columns() -> dict[str, Callable[[float], Any]]:
+    import pyarrow as pa
+
+    return {
+        "numpy": lambda v: np.array([v], dtype=np.float32),
+        "masked": lambda v: pd.array([v], dtype="Float32"),
+        "pyarrow": lambda v: pd.array([v], dtype=pd.ArrowDtype(pa.float32())),
+    }
+
+
+def _check_bound(column: Any, bound: Any, passes: bool) -> None:
+    class Schema(Protocol):
+        value: Annotated[float, bound]
+
+    df = pd.DataFrame({"value": column})
+    # numpy >= 2 warns of an overflow when it casts a bound beyond the column's range itself
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        if passes:
+            DataFrame[Schema](df)
+        else:
+            with pytest.raises(ValidationError, match="value"):
+                DataFrame[Schema](df)
+
+
+@pytest.mark.parametrize("storage", ["numpy", "masked", "pyarrow"])
+@pytest.mark.parametrize(("bound", "value", "passes"), FLOAT_BOUND_CASES)
+def test_bounds_on_single_precision_columns_are_rounded_to_single_precision(
+    storage: str, bound: Any, value: float, passes: bool
+) -> None:
+    with np.errstate(over="ignore"):
+        column = _float32_columns()[storage](value)
+
+    _check_bound(column, bound, passes)
+
+
+@pytest.mark.parametrize(
+    ("bound", "value", "passes"),
+    [
+        # 2049 lies halfway between the half-precision values 2048 and 2050, and rounds to even
+        pytest.param(Ge(2049), 2048.0, True, id="int"),
+        pytest.param(Gt(2049), 2048.0, False, id="strict-int"),
+        # Beyond the largest half-precision value 65504
+        pytest.param(Le(70000.0), math.inf, True, id="to-infinity"),
+        pytest.param(Ge(70000.0), 65504.0, False, id="to-infinity-excludes-max"),
+    ],
+)
+def test_bounds_on_half_precision_columns_are_rounded_to_half_precision(
+    bound: Any, value: float, passes: bool
+) -> None:
+    _check_bound(np.array([value], dtype=np.float16), bound, passes)
+
+
+@pytest.mark.parametrize("storage", ["numpy", "masked", "pyarrow"])
+@pytest.mark.parametrize(
+    ("bound", "value", "passes"),
+    [
+        # 0.1 is the double nearest to Decimal("0.1"), and lies above it
+        pytest.param(Le(Decimal("0.1")), 0.1, True, id="decimal"),
+        pytest.param(Lt(Decimal("0.1")), 0.1, False, id="strict-decimal"),
+        pytest.param(Le(Fraction(1, 10)), 0.1, True, id="fraction"),  # pyright: ignore[reportArgumentType]
+        pytest.param(Le(10**400), math.inf, True, id="int-beyond-float64"),
+        pytest.param(Gt(10**400), 1.7976931348623157e308, False, id="strict-int-beyond-float64"),
+    ],
+)
+def test_bounds_on_double_precision_columns_are_rounded_to_double_precision(
+    storage: str, bound: Any, value: float, passes: bool
+) -> None:
+    import pyarrow as pa
+
+    dtype = {"numpy": "float64", "masked": "Float64", "pyarrow": pd.ArrowDtype(pa.float64())}
+    _check_bound(pd.array([value], dtype=dtype[storage]), bound, passes)
+
+
+def test_float_bound_messages_show_the_bound_as_written() -> None:
+    class Schema(Protocol):
+        value: Annotated[pd.Float32Dtype, Lt(Decimal("0.1"))]
+
+    with pytest.raises(ValidationError, match=r"values must be < 0\.1\n"):
+        DataFrame[Schema](pd.DataFrame({"value": pd.array([FLOAT32_TENTH], dtype="Float32")}))
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "bound",
+    [
+        # Bound does not name numpy timedelta64, which reaches pavise at runtime
+        pytest.param(Le(np.timedelta64(10, "ns")), id="timedelta64"),  # pyright: ignore[reportArgumentType]
+        pytest.param(Le(Decimal("sNaN")), id="snan"),
+    ],
+)
+def test_float_columns_reject_bounds_that_are_not_numbers(dtype: str, bound: Any) -> None:
+    class Schema(Protocol):
+        value: Annotated[float, bound]
+
+    with pytest.raises(ValidationError, match="cannot be compared"):
+        DataFrame[Schema](pd.DataFrame({"value": np.array([5.0], dtype=dtype)}))

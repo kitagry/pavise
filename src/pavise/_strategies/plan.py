@@ -518,9 +518,8 @@ def _float32_bound(name: str, bound: float, is_low: bool, strict: bool) -> float
     """``bound`` as an inclusive single-precision bound.
 
     pandas and polars compare a single-precision column with its bounds rounded to single
-    precision, so a strict bound excludes the value it rounds to, rather than the bound itself.
-    Bounds that are single-precision values also keep values rounded to single precision
-    between them.
+    precision, whatever the bound's type, so the value a bound rounds to holds against it and a
+    strict bound excludes that value, rather than the bound itself.
     """
     rounded = np.float32(_float32(bound))
     inwards = np.float32(math.inf if is_low else -math.inf)
@@ -531,20 +530,7 @@ def _float32_bound(name: str, bound: float, is_low: bool, strict: bool) -> float
         # Stepping past the largest single-precision value gives infinity, without a warning
         with np.errstate(over="ignore"):
             rounded = np.nextafter(rounded, inwards)
-    value = float(rounded)
-    # pandas compares with a bound unrounded, in double precision, when the bound is a numpy
-    # float64 or integer, a Decimal, or on numpy < 2 a Python float beyond single precision, so
-    # the bound also keeps to the single-precision values that hold against it unrounded:
-    # https://github.com/kitagry/pavise/issues/163
-    exact = np.float32(_float32(bound))
-    # Compared as Python floats: numpy 2 compares a float32 with a Python float in float32
-    unrounded = float(exact)
-    if (unrounded < bound if is_low else unrounded > bound) or (strict and unrounded == bound):
-        if exact == inwards:
-            raise no_value(name)
-        with np.errstate(over="ignore"):
-            unrounded = float(np.nextafter(exact, inwards))
-    return max(value, unrounded) if is_low else min(value, unrounded)
+    return float(rounded)
 
 
 def _bounds(validator: Range | Ge | Gt | Le | Lt) -> list[tuple[Any, bool, bool]]:
