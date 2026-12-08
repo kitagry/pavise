@@ -1199,7 +1199,7 @@ STRING_DTYPES = [
 ]
 
 
-def _string_series(values: list[str], dtype: str) -> pd.Series:
+def _string_series(values: list[str | None], dtype: str) -> pd.Series:
     if "pyarrow" in dtype:
         pytest.importorskip("pyarrow")
     return pd.Series(values, dtype=dtype)
@@ -1226,6 +1226,39 @@ def test_regex_validator_rejects_partial_match_for_every_string_dtype(
     df = pd.DataFrame({"v": _string_series([value], dtype)})
     with pytest.raises(ValidationError, match="v.*pattern"):
         DataFrame[Schema](df)
+
+
+@pytest.mark.parametrize("dtype", [*STRING_DTYPES, pytest.param("str", id="str")])
+@pytest.mark.parametrize(
+    ("pattern", "values", "passes"),
+    [
+        pytest.param(r"(ab)+", ["abab", "ab"], True, id="group"),
+        pytest.param(r"(ab)+", ["abab", "aba"], False, id="group-partial"),
+        pytest.param(r"(?P<word>[a-z]+)-(\d+)", ["abc-1"], True, id="named-groups"),
+        pytest.param(r"(?P<word>[a-z]+)-(\d+)", ["abc-"], False, id="named-groups-partial"),
+    ],
+)
+def test_regex_validator_with_groups_does_not_warn_on_any_string_dtype(
+    pattern: str, values: list[str], passes: bool, dtype: str
+):
+    """
+    pandas warns that a pattern has match groups when str.contains runs it, which pavise only
+    matches: https://github.com/kitagry/pavise/issues/177
+    """
+
+    class Schema(Protocol):
+        v: Annotated[str | None, Regex(pattern)]
+
+    # "str" is pandas' default string dtype, pyarrow-backed on pandas 3
+    df = pd.DataFrame({"v": _string_series([*values, None], dtype)})
+    with warnings.catch_warnings():
+        # Only the match-groups warning: unrelated library deprecations must not fail this test
+        warnings.filterwarnings("error", message=".*match groups")
+        if passes:
+            DataFrame[Schema](df)
+        else:
+            with pytest.raises(ValidationError, match="v.*pattern"):
+                DataFrame[Schema](df)
 
 
 @pytest.mark.parametrize("dtype", STRING_DTYPES)
@@ -1260,6 +1293,18 @@ def test_regex_validator_reports_invalid_pattern_as_validation_error(dtype: str)
     with pytest.raises(ValidationError, match=r"v.*invalid regex pattern '\('") as exc_info:
         DataFrame[Schema](df)
     assert exc_info.value.column_name == "v"
+
+
+@pytest.mark.parametrize("dtype", STRING_DTYPES)
+def test_regex_validator_rejects_syntax_python_re_lacks_on_every_string_dtype(dtype: str):
+    """Pyarrow-backed columns also check the pattern with Python's re, as the docs promise"""
+
+    class Schema(Protocol):
+        v: Annotated[str, Regex(r"\pL+")]
+
+    df = pd.DataFrame({"v": _string_series(["ab"], dtype)})
+    with pytest.raises(ValidationError, match=r"v.*invalid regex pattern"):
+        DataFrame[Schema](df)
 
 
 @pytest.mark.parametrize(
