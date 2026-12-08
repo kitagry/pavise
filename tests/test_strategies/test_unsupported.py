@@ -1,7 +1,7 @@
 """Schemas the generator cannot satisfy are rejected when the strategy is created."""
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, Protocol
 
 import numpy as np
@@ -105,6 +105,19 @@ class NumpyInstantOnIntSchema(Protocol):
     value: Annotated[int, Ge(np.datetime64("2024-01-01"))]  # pyright: ignore[reportArgumentType]
 
 
+# The validators refuse these numpy bounds: https://github.com/kitagry/pavise/issues/176
+class NumpyMonthsBoundSchema(Protocol):
+    value: Annotated[timedelta, Le(np.timedelta64(1, "M"))]  # pyright: ignore[reportArgumentType]
+
+
+class NumpyInstantOnTimedeltaSchema(Protocol):
+    value: Annotated[timedelta, Ge(np.datetime64("2024-01-01"))]  # pyright: ignore[reportArgumentType]
+
+
+class NumpyDurationOnDateSchema(Protocol):
+    value: Annotated[date, Le(np.timedelta64(1, "D"))]  # pyright: ignore[reportArgumentType]
+
+
 class NoneLiteralSchema(Protocol):
     value: Literal[None]
 
@@ -136,6 +149,9 @@ class UniqueBoolSchema(Protocol):
         (InfiniteIntBoundSchema, r"'value'.*no value"),
         (NumpyDurationOnFloatSchema, r"'value'.*Le bound .*timedelta64.* cannot be compared"),
         (NumpyInstantOnIntSchema, r"'value'.*Ge bound .*datetime64.* cannot be compared"),
+        (NumpyMonthsBoundSchema, r"'value'.*Le bound .*timedelta64.* cannot be compared"),
+        (NumpyInstantOnTimedeltaSchema, r"'value'.*Ge bound .*datetime64.* cannot be compared"),
+        (NumpyDurationOnDateSchema, r"'value'.*Le bound .*timedelta64.* cannot be compared"),
         (NoneLiteralSchema, r"'value'.*without a non-None value"),
     ],
 )

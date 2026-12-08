@@ -24,7 +24,7 @@ from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
 from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
-from pavise._bounds import temporal_kind
+from pavise._bounds import is_numpy_temporal, numpy_temporal_attoseconds, temporal_kind
 from pavise._strategies.dtypes import dtype_label, dtype_spec, is_dtype
 from pavise.checks import DataFrameCheck, get_dataframe_checks
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
@@ -475,7 +475,7 @@ def _plan_column(
             dict.fromkeys(
                 converted
                 for v in candidates
-                if (converted := convert_value(kind, _from_datetime64(v))) is not None
+                if (converted := convert_value(kind, _from_numpy_temporal(v))) is not None
                 and within(plan, converted)
                 # A single-precision column cannot hold values that round in single precision
                 and not (extra["float32"] and _float32(converted) != converted)
@@ -571,6 +571,8 @@ def _convert_bound(
         if is_low:
             return int(math.floor(bound)) + 1 if strict else int(math.ceil(bound))
         return int(math.ceil(bound)) - 1 if strict else int(math.floor(bound))
+    if is_numpy_temporal(bound):
+        return _numpy_temporal_bound(name, kind, validator, bound, is_low, strict)
     value = convert_value(kind, bound)
     if value is None:
         if isinstance(bound, datetime) and bound.tzinfo is not None:
@@ -582,6 +584,37 @@ def _convert_bound(
     if strict:
         return value + 1 if is_low else value - 1
     return value
+
+
+# Attoseconds in the unit each temporal kind is generated in
+_UNIT_ATTOSECONDS: dict[Kind, int] = {
+    "datetime": 10**12,
+    "timedelta": 10**12,
+    "date": 86_400 * 10**18,
+}
+
+
+def _numpy_temporal_bound(
+    name: str, kind: Kind, validator: str, bound: Any, is_low: bool, strict: bool
+) -> int:
+    """A ``np.datetime64`` or ``np.timedelta64`` bound in the column's unit, made inclusive.
+
+    The validators compare such a bound exactly
+    (https://github.com/kitagry/pavise/issues/176), so a bound between two values of the
+    column's unit is rounded inwards, to the nearest value within it.
+    """
+    expected = "duration" if kind == "timedelta" else "instant"
+    if kind not in _UNIT_ATTOSECONDS or temporal_kind(bound) != expected or np.isnat(bound):
+        raise _bad_bound(name, kind, validator, bound)
+    try:
+        attoseconds = numpy_temporal_attoseconds(bound)
+    except TypeError:
+        # Durations in months or years, and bounds without a unit, which the validators refuse
+        raise _bad_bound(name, kind, validator, bound) from None
+    units, rest = divmod(attoseconds, _UNIT_ATTOSECONDS[kind])
+    if is_low:
+        return units + 1 if rest or strict else units
+    return units - 1 if strict and not rest else units
 
 
 def _bad_bound(name: str, kind: Kind, validator: str, bound: Any) -> InvalidArgument:
@@ -622,25 +655,32 @@ def convert_value(kind: Kind, value: Any) -> Any:
     raise AssertionError(kind)
 
 
-def _from_datetime64(value: Any) -> Any:
-    """A ``np.datetime64`` allowed by In as the datetime In reads it as; other values as they are.
+def _from_numpy_temporal(value: Any) -> Any:
+    """A ``np.datetime64`` or ``np.timedelta64`` allowed by In as the datetime or timedelta In
+    reads it as; other values as they are.
 
-    Values the strategies cannot generate are dropped as None: NaT, and values finer than the
-    microseconds values are generated in, though In accepts them.
+    Values the strategies cannot generate are dropped as None: NaT, values finer than the
+    microseconds values are generated in, and durations in months or years, though In accepts
+    them.
     """
-    if not isinstance(value, np.datetime64):
+    if isinstance(value, np.datetime64):
+        unit, python_type = "datetime64[us]", datetime
+    elif isinstance(value, np.timedelta64):
+        unit, python_type = "timedelta64[us]", timedelta
+    else:
         return value
     if np.isnat(value):
         return None
     try:
-        micros = value.astype("datetime64[us]")
-    except (OverflowError, ValueError):
+        micros = value.astype(unit)
+    except (OverflowError, TypeError, ValueError):
+        # TypeError: months and years have no fixed length in microseconds
         return None
     if micros != value:
         return None
-    # A datetime within Python's range, and an int beyond it
+    # A datetime or timedelta within Python's range, and an int beyond it
     as_python = micros.item()
-    return as_python if isinstance(as_python, datetime) else None
+    return as_python if isinstance(as_python, python_type) else None
 
 
 def _to_float(value: Any) -> float:

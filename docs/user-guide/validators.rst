@@ -249,6 +249,23 @@ object column, even when its values are not at midnight (pavise accepts such val
    midnight, a datetime at another time (or with a time zone) still matched the values at
    that same time (`#167 <https://github.com/kitagry/pavise/issues/167>`_).
 
+On a timedelta column, a ``np.timedelta64`` matches the durations of the same length, whatever
+its unit: ``np.timedelta64(1, "D")`` matches ``timedelta(days=1)``. ``NaT``, durations in
+months or years, which have no fixed length, and durations finer than the column's time unit
+match nothing. Both backends decide this the same way, whatever their version, and so do
+pyarrow-backed pandas columns (such as ``duration[us][pyarrow]``).
+
+.. note::
+
+   In pavise 0.4.0 and earlier, the polars backend raised an error for a ``np.timedelta64``
+   among the allowed values of a ``Duration`` column, for some units or, with polars 1.0, for
+   all of them, and polars 1.0 matched no value of a column in another time unit
+   (`#184 <https://github.com/kitagry/pavise/issues/184>`_). On pandas, ``isin`` rounded a
+   duration finer than the column's unit to that unit, raised an error for a
+   ``np.timedelta64`` finer than nanoseconds (and, with pandas 3, in months) among other
+   allowed values, and pyarrow-backed columns raised an error for any ``np.timedelta64``
+   (`#186 <https://github.com/kitagry/pavise/issues/186>`_).
+
 Regex
 ~~~~~
 

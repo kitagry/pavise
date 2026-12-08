@@ -16,7 +16,12 @@ except ImportError:
 if TYPE_CHECKING:
     from polars._typing import PolarsDataType
 
-from pavise._bounds import is_numpy_temporal, numpy_temporal_in_unit, temporal_kind
+from pavise._bounds import (
+    is_numpy_temporal,
+    numpy_temporal_attoseconds,
+    numpy_temporal_in_unit,
+    temporal_kind,
+)
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
 from pavise._violation import Violation, with_length
 from pavise.exceptions import ValidationError
@@ -482,7 +487,8 @@ _NANOS_PER_UNIT = {
 
 def _physical_in_values(dtype: "pl.DataType", values: Any) -> list[int] | None:
     """
-    The allowed values of In as the integers a Datetime column stores, or None for other dtypes.
+    The allowed values of In as the integers a Datetime or Duration column stores, or None for
+    other dtypes.
 
     On a Datetime column a date means midnight of that day, as a date bound does, and only
     datetimes whose time zone awareness matches the column's can match. Comparing the stored
@@ -494,13 +500,17 @@ def _physical_in_values(dtype: "pl.DataType", values: Any) -> list[int] | None:
     """
     if dtype == pl.Date:
         return _physical_date_in_values(values)
-    if dtype != pl.Datetime:
+    if dtype == pl.Datetime:
+        aware = getattr(dtype, "time_zone", None) is not None
+        to_nanos = lambda value: _epoch_nanos(_bound_for(dtype, value), aware)  # noqa: E731
+    elif dtype == pl.Duration:
+        to_nanos = _duration_nanos
+    else:
         return None
-    aware = getattr(dtype, "time_zone", None) is not None
     nanos_per_stored = _NANOS_PER_UNIT[getattr(dtype, "time_unit", None) or "us"]
     physical = []
     for value in values:
-        nanos = _epoch_nanos(_bound_for(dtype, value), aware)
+        nanos = to_nanos(value)
         # A value finer than the column's unit equals none of its values
         if nanos is None or nanos % nanos_per_stored:
             continue
@@ -511,6 +521,7 @@ def _physical_in_values(dtype: "pl.DataType", values: Any) -> list[int] | None:
 
 
 _NANOS_PER_DAY = _NANOS_PER_UNIT["D"]
+_ATTOSECONDS_PER_NANO = 10**9
 _EPOCH_DATE = _EPOCH.date()
 
 
@@ -558,6 +569,35 @@ def _epoch_nanos(value: Any, aware: bool) -> int | None:
             return None
         return int(value.astype("int64")) * count * _NANOS_PER_UNIT[unit]
     return None
+
+
+def _duration_nanos(value: Any) -> int | None:
+    """
+    The length of a duration in nanoseconds, or None for a value no Duration value can equal.
+
+    As with pandas, a np.timedelta64 equals a timedelta of the same length whatever its unit,
+    while NaT and durations in months or years, which have no fixed length, equal nothing.
+    polars' is_in refuses some np.timedelta64 units and, in polars 1.0, all of them:
+    https://github.com/kitagry/pavise/issues/184
+    """
+    # pandas Timedeltas carry nanoseconds that timedelta arithmetic drops
+    if hasattr(value, "to_timedelta64"):
+        value = value.to_timedelta64()
+    elif isinstance(value, timedelta):
+        return value // timedelta(microseconds=1) * 1000
+    # Checked by name so that polars, which can run without numpy, need not import it
+    if type(value).__module__ != "numpy" or type(value).__name__ != "timedelta64":
+        return None
+    import numpy as np
+
+    if np.isnat(value):
+        return None
+    try:
+        attoseconds = numpy_temporal_attoseconds(value)
+    except TypeError:  # months and years
+        return None
+    nanos, finer = divmod(attoseconds, _ATTOSECONDS_PER_NANO)
+    return None if finer else nanos
 
 
 def is_in_values(series: "pl.Series", values: Any) -> "pl.Series":

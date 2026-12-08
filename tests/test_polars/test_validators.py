@@ -283,6 +283,74 @@ def test_in_validator_matches_a_numpy_week_on_a_datetime_column(frame_type: str)
 
 
 @pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+@pytest.mark.parametrize("unit", ["ms", "us", "ns"])
+@pytest.mark.parametrize(
+    "make_allowed",
+    [
+        pytest.param(lambda np: [np.timedelta64(1, "D")], id="days"),
+        pytest.param(lambda np: [np.timedelta64(86_400, "s")], id="seconds"),
+        pytest.param(lambda np: [np.timedelta64(86_400_000_000, "us")], id="microseconds"),
+        pytest.param(lambda np: [np.timedelta64(86_400_000_000_000, "ns")], id="nanoseconds"),
+        # With another value, so that typing's cache of Annotated does not compare this In with
+        # the one of a day, which numpy cannot do between days and picoseconds
+        pytest.param(
+            lambda np: [np.timedelta64(86_400 * 10**12, "ps"), timedelta(days=3)],
+            id="picoseconds",
+        ),
+        pytest.param(lambda np: [np.timedelta64(1, "D"), timedelta(days=2)], id="with-timedelta"),
+        # NaT and month-long durations equal no duration, so they must not stop the other
+        # values from matching
+        pytest.param(
+            lambda np: [
+                np.timedelta64("NaT", "us"),
+                np.timedelta64(1, "M"),
+                np.timedelta64(1, "D"),
+            ],
+            id="NaT-and-months",
+        ),
+    ],
+)
+def test_in_validator_matches_numpy_timedeltas_of_equal_length_on_a_duration_column(
+    frame_type: str, unit: Literal["ms", "us", "ns"], make_allowed: Callable[[Any], list[Any]]
+) -> None:
+    """A timedelta64 in In matches the durations of equal length, whatever its unit, as with
+    pandas: https://github.com/kitagry/pavise/issues/184"""
+    np = pytest.importorskip("numpy")
+    allowed = make_allowed(np)
+
+    class Schema(Protocol):
+        v: Annotated[timedelta | None, In(allowed)]
+
+    df = pl.DataFrame({"v": pl.Series([timedelta(days=1), None], dtype=pl.Duration(unit))})
+    _validate(frame_type, Schema, df)
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
+@pytest.mark.parametrize(
+    "make_allowed",
+    [
+        pytest.param(lambda np: np.timedelta64(1, "M"), id="month"),
+        pytest.param(lambda np: np.timedelta64(1, "Y"), id="year"),
+        pytest.param(lambda np: np.timedelta64("NaT", "us"), id="NaT"),
+        pytest.param(lambda np: np.timedelta64(86_400_000_000_001, "ns"), id="finer"),
+        pytest.param(lambda np: np.timedelta64(86_400 * 10**12 + 1, "ps"), id="finer-than-ns"),
+        pytest.param(lambda np: np.timedelta64(2, "D"), id="other-length"),
+    ],
+)
+def test_in_validator_never_matches_other_numpy_timedeltas_on_a_duration_column(
+    frame_type: str, make_allowed: Callable[[Any], Any]
+) -> None:
+    np = pytest.importorskip("numpy")
+    allowed = make_allowed(np)
+
+    class Schema(Protocol):
+        v: Annotated[timedelta, In([allowed])]
+
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        _validate(frame_type, Schema, pl.DataFrame({"v": pl.Series([timedelta(days=1)])}))
+
+
+@pytest.mark.parametrize("frame_type", ["DataFrame", "LazyFrame"])
 def test_in_validator_never_matches_a_timestamp_finer_than_the_column_unit(
     frame_type: str,
 ) -> None:
