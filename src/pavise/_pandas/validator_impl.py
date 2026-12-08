@@ -6,7 +6,7 @@ import numbers
 import operator
 import re
 from collections.abc import Callable, Iterable
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -169,9 +169,13 @@ def _in_values_for(series: pd.Series, values: Iterable[Any]) -> Iterable[Any]:
         if is_arrow_type(series, "is_timestamp"):
             arrow_type = series.dtype.pyarrow_dtype
             return _timestamp_in_values(values, arrow_type.unit, arrow_type.tz is not None)
+        if is_arrow_type(series, "is_duration"):
+            return _duration_in_values(values, series.dtype.pyarrow_dtype.unit)
         return values
     if pd.api.types.is_datetime64_any_dtype(series.dtype):
         return _timestamp_in_values(values, series.dt.unit, series.dt.tz is not None)
+    if pd.api.types.is_timedelta64_dtype(series.dtype):
+        return _duration_in_values(values, series.dt.unit)
     if series.dtype == object:
         # An object column compares with ==, where no datetime equals a date, and may hold
         # dates, datetimes or both. Read a naive midnight datetime as its date and a date as
@@ -229,6 +233,40 @@ def _timestamp_in_values(values: Iterable[Any], unit: str, aware: bool) -> list[
         except (ValueError, OverflowError):
             continue
     return timestamps
+
+
+def _duration_in_values(values: Iterable[Any], unit: str) -> list[Any]:
+    """
+    The allowed values for a timedelta column, with durations as np.timedelta64 in its unit.
+
+    As on polars, a np.timedelta64 equals a duration of the same length whatever its unit, and
+    NaT, durations in months or years and durations finer than the column's unit equal nothing.
+    isin would round a duration finer than the column's unit to that unit and refuses some
+    numpy units, and pyarrow refuses np.timedelta64 in days, weeks or units finer than
+    nanoseconds: https://github.com/kitagry/pavise/issues/186
+    """
+    per_unit = numpy_temporal_attoseconds(np.timedelta64(1, unit))
+    in_unit = []
+    for value in values:
+        # pandas Timedeltas carry nanoseconds that timedelta arithmetic drops
+        if hasattr(value, "to_timedelta64"):
+            value = value.to_timedelta64()
+        elif isinstance(value, timedelta):
+            value = np.timedelta64(value // timedelta(microseconds=1), "us")
+        if not isinstance(value, np.timedelta64):
+            in_unit.append(value)
+            continue
+        if np.isnat(value):
+            continue
+        try:
+            attoseconds = numpy_temporal_attoseconds(value)
+        except TypeError:  # months and years
+            continue
+        count, finer = divmod(attoseconds, per_unit)
+        # The lowest int64 is NaT
+        if not finer and -(2**63) < count < 2**63:
+            in_unit.append(np.timedelta64(count, unit))
+    return in_unit
 
 
 def _date_in_values(values: Iterable[Any]) -> list[date]:

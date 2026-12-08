@@ -25,6 +25,20 @@ ORDERED_VALUES: dict[type, st.SearchStrategy[Any]] = {
     date: st.dates(date(1800, 1, 1), date(2200, 1, 1)),
     timedelta: st.timedeltas(timedelta(days=-30_000), timedelta(days=30_000)),
 }
+# Units that hold the values of ORDERED_VALUES exactly
+NUMPY_UNITS: dict[type, list[str]] = {
+    datetime: ["us", "ns"],
+    date: ["D", "s", "ns"],
+    timedelta: ["us", "ns"],
+}
+
+
+def _as_numpy(value: date | timedelta, unit: str) -> Any:
+    if isinstance(value, timedelta):
+        return np.timedelta64(value).astype(f"timedelta64[{unit}]")
+    return np.datetime64(value).astype(f"datetime64[{unit}]")
+
+
 REGEXES = [r"[a-z]{0,8}", r"[A-Z]{2}-\d{3}", r"(foo|bar)+", r"\w*@\w+\.com"]
 
 
@@ -87,6 +101,11 @@ def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
         ordered = ORDERED_VALUES[kind]
         low, high = sorted([draw(ordered), draw(ordered)])
         if low != high and draw(st.booleans()):
+            if kind is not int and kind is not float and draw(st.booleans()):
+                # Bounds compare numpy's values exactly, and the strategies round them inwards
+                low, high = (
+                    _as_numpy(v, draw(st.sampled_from(NUMPY_UNITS[kind]))) for v in (low, high)
+                )
             validator = draw(st.sampled_from([Range(low, high), Ge(low), Gt(low), Le(high)]))
             validators.append(validator)
             if draw(st.booleans()):
@@ -95,9 +114,9 @@ def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
             if kind is date and draw(st.booleans()):
                 # In reads a naive datetime at midnight as its date on a date column
                 low = datetime.combine(low, datetime.min.time())
-            if kind in (date, datetime) and draw(st.booleans()):
-                # In reads a datetime64 as the datetime it holds
-                high = np.datetime64(high)
+            if kind is not int and kind is not float and draw(st.booleans()):
+                # In reads a datetime64 or timedelta64 as the datetime or timedelta it holds
+                high = _as_numpy(high, draw(st.sampled_from(NUMPY_UNITS[kind])))
             validators.append(In([low, high]))
     if index:
         # pavise validates the pandas index against Python types only

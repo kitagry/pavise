@@ -1,7 +1,7 @@
 """Generating DataFrames that match a schema, for property-based tests."""
 
 from datetime import date, datetime, timedelta
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, cast
 
 import numpy as np
 import pandas as pd
@@ -279,6 +279,72 @@ def test_datetime64_values_allowed_in_date_and_datetime_columns_are_generated(ba
 
     assert {_as_date(v) for v in column(df, "day")} == {date(2020, 1, 1), date(2020, 1, 2)}
     assert set(column(df, "at")) == {datetime(2020, 1, 1), datetime(2020, 1, 2, 12, 30, 0, 123456)}
+
+
+class Timedelta64ChoicesSchema(Protocol):
+    wait: Annotated[
+        timedelta,
+        In(
+            [
+                np.timedelta64(1, "D"),
+                np.timedelta64(1_500, "us"),
+                # Finer than the microseconds values are generated in
+                np.timedelta64(1_500, "ns"),
+                np.timedelta64("NaT", "us"),
+            ]
+        ),
+    ]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_timedelta64_values_allowed_in_a_timedelta_column_are_generated(backend: Backend):
+    """In reads a timedelta64 as the timedelta it holds"""
+    df = generate(Timedelta64ChoicesSchema, backend, rows=100, seed=0)
+
+    assert set(column(df, "wait")) == {timedelta(days=1), timedelta(microseconds=1_500)}
+
+
+# Bound does not name numpy's values, which pavise accepts as bounds
+_datetime64 = cast(Any, np.datetime64)
+_timedelta64 = cast(Any, np.timedelta64)
+
+
+class NumpyBoundsSchema(Protocol):
+    # Midnight on 2020-01-01 is before the lower bound, so the first day is 2020-01-02
+    day: Annotated[date, Range(_datetime64("2020-01-01T12:00"), _datetime64("2020-01-05"))]
+    open_day: Annotated[date, Gt(_datetime64("2020-01-01")), Lt(_datetime64("2020-01-04"))]
+    # Bounds finer than microseconds are rounded inwards to the microseconds within them
+    at: Annotated[
+        datetime,
+        Ge(_datetime64("2020-01-01T00:00:00.000000500")),
+        Le(_datetime64("2020-01-01T00:00:00.000010999")),
+    ]
+    open_at: Annotated[
+        datetime,
+        Gt(_datetime64("2020-01-01T00:00:00.000001")),
+        Lt(_datetime64("2020-01-01T00:00:00.000004")),
+    ]
+    wait: Annotated[timedelta, Range(_timedelta64(1_500, "ns"), _timedelta64(5, "us"))]
+    open_wait: Annotated[timedelta, Gt(_timedelta64(1, "s")), Lt(_timedelta64(1_000_002, "us"))]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_numpy_bounds_are_rounded_inwards_to_the_values_of_the_column(backend: Backend):
+    """The validators compare numpy bounds exactly, so the values generated keep within them"""
+    df = generate(NumpyBoundsSchema, backend, rows=500, seed=0, edges=True)
+
+    start = datetime(2020, 1, 1)
+    assert {_as_date(v) for v in column(df, "day")} == {date(2020, 1, d) for d in range(2, 6)}
+    assert {_as_date(v) for v in column(df, "open_day")} == {date(2020, 1, 2), date(2020, 1, 3)}
+    assert {v - start for v in column(df, "at")} == {
+        timedelta(microseconds=m) for m in range(1, 11)
+    }
+    assert {v - start for v in column(df, "open_at")} == {
+        timedelta(microseconds=2),
+        timedelta(microseconds=3),
+    }
+    assert set(column(df, "wait")) == {timedelta(microseconds=m) for m in range(2, 6)}
+    assert set(column(df, "open_wait")) == {timedelta(microseconds=1_000_001)}
 
 
 def _as_date(value: Any) -> date:

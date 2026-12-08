@@ -224,6 +224,78 @@ def test_in_validator_never_matches_a_value_finer_than_the_column_unit(
         DataFrame[Schema](df)
 
 
+def _timedeltas(storage: str) -> pd.Series:
+    """One day stored as the named timedelta dtype, numpy's or pyarrow's."""
+    if storage.startswith("duration"):
+        pa = pytest.importorskip("pyarrow")
+        return pd.Series([timedelta(days=1)], dtype=pd.ArrowDtype(pa.duration(storage[9:-1])))
+    return pd.Series([timedelta(days=1)]).astype(storage)
+
+
+_TIMEDELTA_STORAGES = [
+    "timedelta64[s]",
+    "timedelta64[us]",
+    "timedelta64[ns]",
+    "duration[s]",
+    "duration[us]",
+    "duration[ns]",
+]
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize("storage", _TIMEDELTA_STORAGES)
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param([np.timedelta64(1, "D")], id="days"),
+        pytest.param([np.timedelta64(1, "W"), np.timedelta64(86_400, "s")], id="weeks-and-seconds"),
+        # With another value, so that typing's cache of Annotated does not compare this In with
+        # the one of a day, which numpy cannot do between days and picoseconds
+        pytest.param([np.timedelta64(86_400 * 10**12, "ps"), timedelta(days=3)], id="picoseconds"),
+        pytest.param([timedelta(days=1)], id="timedelta"),
+        pytest.param([pd.Timedelta(days=1)], id="Timedelta"),
+        pytest.param(
+            [np.timedelta64("NaT", "us"), np.timedelta64(1, "M"), np.timedelta64(1, "D")],
+            id="NaT-and-months",
+        ),
+    ],
+)
+def test_in_validator_matches_numpy_timedeltas_of_equal_length_on_a_timedelta_column(
+    storage: str, allowed: list[Any]
+) -> None:
+    """As on polars: https://github.com/kitagry/pavise/issues/186"""
+
+    class Schema(Protocol):
+        v: Annotated[timedelta, In(allowed)]
+
+    DataFrame[Schema](pd.DataFrame({"v": _timedeltas(storage)}))
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize("storage", _TIMEDELTA_STORAGES)
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        pytest.param(np.timedelta64(1, "M"), id="month"),
+        pytest.param(np.timedelta64("NaT", "us"), id="NaT"),
+        pytest.param(np.timedelta64(86_400_000_000_001, "ns"), id="finer"),
+        pytest.param(np.timedelta64(86_400 * 10**12 + 1, "ps"), id="finer-than-ns"),
+        pytest.param(np.timedelta64(2, "D"), id="other-length"),
+    ],
+)
+def test_in_validator_never_matches_other_numpy_timedeltas_on_a_timedelta_column(
+    storage: str, allowed: Any
+) -> None:
+    """isin would round a value finer than the column's unit, and refuses some of these:
+    https://github.com/kitagry/pavise/issues/186"""
+
+    class Schema(Protocol):
+        v: Annotated[timedelta, In([allowed])]
+
+    with pytest.raises(ValidationError, match="v.*allowed values"):
+        DataFrame[Schema](pd.DataFrame({"v": _timedeltas(storage)}))
+
+
 def _arrow_timestamps(tz: str | None = None) -> pd.Series:
     pa = pytest.importorskip("pyarrow")
     return pd.Series([datetime(2024, 1, 1)], dtype=pd.ArrowDtype(pa.timestamp("us", tz)))
