@@ -1398,6 +1398,14 @@ def _check_bound(series: pl.Series, bound: Any, passes: bool) -> None:
         pytest.param(Ge(NEAR_FLOAT32_MAX), NEAR_FLOAT32_MAX_ROUNDED, True, id="near-max"),
         pytest.param(Le(HALFWAY_TO_INFINITY), math.inf, True, id="to-infinity"),
         pytest.param(Range(-HALFWAY_TO_INFINITY, 0.0), -math.inf, True, id="range-to-infinity"),
+        # Integers beyond the 64-bit ones, which polars cannot take as literals:
+        # https://github.com/kitagry/pavise/issues/169
+        pytest.param(Ge(2**64), 1.0, False, id="int-2**64"),
+        pytest.param(Le(2**100), float(2**100), True, id="int-2**100"),
+        pytest.param(Ge(2**128 - 2**103), FLOAT32_MAX, False, id="int-to-infinity"),
+        pytest.param(Ge(2**128 - 2**103), math.inf, True, id="int-to-infinity-holds"),
+        pytest.param(Le(10**400), math.inf, True, id="int-beyond-float64"),
+        pytest.param(Ge(-(10**400)), -math.inf, True, id="negative-int-beyond-float64"),
     ],
 )
 def test_bounds_on_single_precision_columns_are_rounded_to_single_precision(
@@ -1413,6 +1421,11 @@ def test_bounds_on_single_precision_columns_are_rounded_to_single_precision(
         pytest.param(Le(Decimal("0.1")), 0.1, True, id="decimal"),
         pytest.param(Lt(Decimal("0.1")), 0.1, False, id="strict-decimal"),
         pytest.param(Le(Fraction(1, 10)), 0.1, True, id="fraction"),  # pyright: ignore[reportArgumentType]
+        pytest.param(Ge(2**64), 1.0, False, id="int-2**64"),
+        pytest.param(Ge(2**127), float(2**127), True, id="int-2**127"),
+        pytest.param(Gt(2**127), float(2**127), False, id="strict-int-2**127"),
+        pytest.param(Le(10**400), math.inf, True, id="int-beyond-float64"),
+        pytest.param(Gt(10**400), 1.7976931348623157e308, False, id="strict-int-beyond-float64"),
     ],
 )
 def test_bounds_on_double_precision_columns_are_rounded_to_double_precision(
