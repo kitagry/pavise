@@ -6,6 +6,7 @@ The actual validation logic is implemented in backend-specific modules:
 - _polars.validator_impl for polars
 """
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -17,6 +18,38 @@ from typing import Any, TypeAlias
 
 # Every bound type the backends can order a numeric or temporal column against
 Bound: TypeAlias = float | Decimal | date | datetime | time | timedelta
+
+
+def _require_bound(validator: object, bound: Any) -> None:
+    """
+    Refuse a NaN, NaT, NA or None bound, which compares with no value and so bounds nothing.
+
+    Such a bound is a mistake in the schema (for example a bound computed from empty data),
+    and the backends read it differently: https://github.com/kitagry/pavise/issues/175
+
+    Raises:
+        ValueError: if the bound is NaN, NaT, NA or None
+    """
+    # pandas cannot have made the bound if it is not imported, so it need not be imported here
+    pandas = sys.modules.get("pandas")
+    if bound is None or (pandas is not None and bound is pandas.NA):
+        # pandas reads both as matching every value, and polars refuses both
+        nothing = True
+    elif isinstance(bound, Decimal):
+        # A signaling NaN raises InvalidOperation in any comparison, even with itself
+        nothing = bound.is_nan()
+    else:
+        try:
+            # NaN and NaT, numpy's and pandas' included, are the only values unequal to
+            # themselves among the bounds
+            nothing = bool(bound != bound)
+        except Exception:
+            nothing = False
+    if nothing:
+        raise ValueError(
+            f"{type(validator).__name__} bound {bound!r} bounds nothing: NaN, NaT, NA and None "
+            "compare with no value"
+        )
 
 
 @dataclass(unsafe_hash=True)
@@ -31,6 +64,10 @@ class Range:
     min: Bound
     max: Bound
 
+    def __post_init__(self) -> None:
+        _require_bound(self, self.min)
+        _require_bound(self, self.max)
+
 
 @dataclass(unsafe_hash=True)
 class Ge:
@@ -43,6 +80,9 @@ class Ge:
 
     value: Bound
 
+    def __post_init__(self) -> None:
+        _require_bound(self, self.value)
+
 
 @dataclass(unsafe_hash=True)
 class Gt:
@@ -53,6 +93,9 @@ class Gt:
     """
 
     value: Bound
+
+    def __post_init__(self) -> None:
+        _require_bound(self, self.value)
 
 
 @dataclass(unsafe_hash=True)
@@ -65,6 +108,9 @@ class Le:
 
     value: Bound
 
+    def __post_init__(self) -> None:
+        _require_bound(self, self.value)
+
 
 @dataclass(unsafe_hash=True)
 class Lt:
@@ -75,6 +121,9 @@ class Lt:
     """
 
     value: Bound
+
+    def __post_init__(self) -> None:
+        _require_bound(self, self.value)
 
 
 @dataclass(unsafe_hash=True)

@@ -42,13 +42,11 @@ def numpy_temporal_attoseconds(bound: Any) -> int:
     A numpy datetime64 or timedelta64 bound as attoseconds since the epoch (or as a duration).
 
     Raises:
-        TypeError: for NaT, for a bound without a time unit, and for a duration in years or
-            months, which have no fixed length
+        TypeError: for a bound without a time unit, and for a duration in years or months,
+            which have no fixed length
     """
     import numpy as np
 
-    if np.isnat(bound):
-        raise TypeError(f"{bound!r} compares with nothing")
     bound_unit, multiple = np.datetime_data(bound.dtype)
     if bound_unit in ("Y", "M"):
         if bound.dtype.kind == "m":

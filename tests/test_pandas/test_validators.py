@@ -1494,7 +1494,6 @@ def test_float_bound_messages_show_the_bound_as_written() -> None:
     [
         # Bound does not name numpy timedelta64, which reaches pavise at runtime
         pytest.param(Le(np.timedelta64(10, "ns")), id="timedelta64"),  # pyright: ignore[reportArgumentType]
-        pytest.param(Le(Decimal("sNaN")), id="snan"),
     ],
 )
 def test_float_columns_reject_bounds_that_are_not_numbers(dtype: str, bound: Any) -> None:

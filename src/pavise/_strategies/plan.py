@@ -553,7 +553,7 @@ def _convert_bound(
         if isinstance(bound, numbers.Integral):
             # Such as numpy integers, kept exact rather than going through a float
             bound = int(bound)
-        elif not isinstance(bound, (numbers.Real, Decimal)) or math.isnan(bound):
+        elif not isinstance(bound, (numbers.Real, Decimal)):
             raise _bad_bound(name, kind, validator, bound)
     if kind == "float":
         value = _to_float(bound)

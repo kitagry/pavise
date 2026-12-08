@@ -13,7 +13,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from pavise._bounds import is_numpy_temporal, numpy_temporal_attoseconds, temporal_kind
+from pavise._bounds import (
+    is_numpy_temporal,
+    numpy_temporal_attoseconds,
+    numpy_temporal_in_unit,
+    temporal_kind,
+)
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
 from pavise._violation import Violation, with_length
 from pavise.exceptions import ValidationError
@@ -31,6 +36,9 @@ _COMPARISONS = {
 }
 
 _BOUND_VALIDATORS = (Range, *_COMPARISONS)
+
+# numpy time units finer than nanoseconds, the finest unit a pandas column stores
+_SUB_NANOSECOND_UNITS = frozenset({"ps", "fs", "as"})
 
 # infer_dtype kinds of object columns whose values can be ordered against a bound
 _ORDERABLE_OBJECT_KINDS = frozenset(
@@ -355,10 +363,18 @@ def _compare(
             # a float column; neither a duration nor an instant bounds numbers:
             # https://github.com/kitagry/pavise/issues/176
             raise TypeError(f"{bound!r} cannot bound numbers")
+        compared = bound
         if is_numpy_temporal(bound):
-            # pandas reads NaT as matching nothing and raises ValueError for a duration in
-            # months; polars refuses both, so refuse them, and bounds without a unit, here too
+            # pandas raises ValueError for a duration in months; polars refuses it, so refuse
+            # it, and bounds without a unit, here too
             numpy_temporal_attoseconds(bound)
+            if np.datetime_data(bound.dtype)[0] in _SUB_NANOSECOND_UNITS:
+                # pandas reads an instant finer than nanoseconds as a count of nanoseconds and
+                # refuses such a duration; no pandas column is finer than nanoseconds, so the
+                # bound rounded to them for op compares exactly
+                compared = np.array(numpy_temporal_in_unit(bound, "ns", op)).astype(
+                    f"{bound.dtype.kind}8[ns]"
+                )[()]
         if (
             isinstance(bound, date)
             and not isinstance(bound, datetime)
@@ -371,7 +387,7 @@ def _compare(
             # Converting inside the try: pandas 1.x cannot represent dates outside the
             # nanosecond range and raises OutOfBoundsDatetime
             return op(series, pd.Timestamp(bound))
-        compared = _bound_in_float_precision(series, bound)
+        compared = _bound_in_float_precision(series, compared)
         try:
             return op(series, compared)
         except OverflowError:
@@ -408,10 +424,6 @@ def _bound_in_float_precision(series: pd.Series, bound: Any) -> Any:
         # Such as integers and Fractions beyond the double range; numbers.Real declares no
         # comparison with an int, though every real number supports one
         value = math.inf if bound > 0 else -math.inf  # pyright: ignore[reportOperatorIssue]
-    except ValueError as e:
-        # A signaling Decimal NaN raises InvalidOperation in any comparison; polars reports it
-        # as a bound it cannot compare, so report it the same way
-        raise TypeError(f"{bound!r} cannot be compared with floats") from e
     # Masked and pyarrow float dtypes name their numpy counterpart in numpy_dtype
     float_type = getattr(series.dtype, "numpy_dtype", series.dtype).type
     # A bound beyond the column's range rounds to an infinity, without numpy warning of it
