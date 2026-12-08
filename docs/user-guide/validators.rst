@@ -14,6 +14,20 @@ Validators are attached to column types using ``typing.Annotated``.
    expected, and the other way around. To make a constraint part of the type, write it as a
    ``Check`` and declare it with ``Checked`` (see :ref:`checks-in-the-type`).
 
+Two validators are equal, and hash alike, when they are of the same class and each of their
+values is of the same type (and, for numpy values, the same dtype) and equal: ``In([1])``
+equals ``In([1])`` but not ``In([1.0])`` or ``In([True])``, and ``Ge(np.timedelta64(1, "D"))``
+does not equal ``Ge(np.timedelta64(86_400, "s"))``. Comparing validators never raises. Python
+caches ``Annotated`` types by equality, so this keeps each annotation's own validators.
+
+.. note::
+
+   In pavise 0.4.0 and earlier, validators compared their values with ``==`` alone, so
+   ``In([1])`` equaled ``In([1.0])``, and one annotation could carry another's validator.
+   Comparing validators whose numpy values numpy cannot compare, such as days with
+   picoseconds, raised ``OverflowError`` when the schema was defined
+   (`#185 <https://github.com/kitagry/pavise/issues/185>`_).
+
 Available Validators
 --------------------
 
