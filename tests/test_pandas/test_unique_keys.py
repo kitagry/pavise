@@ -191,6 +191,70 @@ def test_unique_keys_finds_the_duplicates_pandas_finds(b: Any):
         DataFrame[AnyKey](df)
 
 
+class CodeKey(UniqueKeys[Key[Literal["code", "n"]]], Protocol):
+    code: Any
+    n: int
+
+
+@pytest.mark.parametrize("dtype", [object, "string[python]"])
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ["a\x00b", "a\x00c"],
+        ["\x00", ""],
+        ["a\x00", "a"],
+        ["\\0", "\x00"],
+    ],
+)
+def test_unique_keys_tell_apart_strings_that_differ_after_a_nul(dtype: Any, codes: list[str]):
+    # pandas < 3 factorizes such strings into one code
+    df = pd.DataFrame({"code": pd.Series(codes, dtype=dtype), "n": [1, 1]})
+
+    DataFrame[CodeKey](df)
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        pd.Series(["a\x00b", "a\x00c", "a\x00b", "a\x00d", 1], dtype=object),
+        pd.Series(["a\x00b", "a\x00c", "a\x00b", "a\x00d"], dtype="string[python]"),
+    ],
+)
+def test_unique_keys_report_only_the_duplicates_among_strings_with_a_nul(codes: pd.Series):
+    df = pd.DataFrame({"code": codes, "n": [1] * len(codes)})
+
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[CodeKey](df)
+
+    assert str(exc_info.value) == (
+        "Columns ('code', 'n') must be unique, found 1 duplicate key"
+        "\n\nSample duplicate keys (showing first 1 of 1):"
+        "\n  {'code': 'a\\x00b', 'n': 1}: rows [0, 2]"
+    )
+
+
+def test_unique_keys_tell_apart_strings_with_a_nul_beside_a_list_column():
+    class ListKey(UniqueKeys[Key[Literal["code", "tags"]]], Protocol):
+        code: Any
+        tags: Any
+
+    df = pd.DataFrame({"code": ["a\x00b", "a\x00c"], "tags": [[1], [1]]})
+
+    DataFrame[ListKey](df)
+
+
+def test_unique_keys_tell_apart_strings_with_a_nul_in_a_column_named_self():
+    class SelfKey(UniqueKeys[Key[Literal["self", "n"]]], Protocol):
+        self: Any
+        n: int
+
+    df = pd.DataFrame({"self": ["a\x00b", "a\x00c", "a\x00b"], "n": [1, 1, 1]})
+
+    with pytest.raises(ValidationError, match="found 1 duplicate key"):
+        DataFrame[SelfKey](df)
+    assert df["self"].tolist() == ["a\x00b", "a\x00c", "a\x00b"]
+
+
 def test_unique_keys_are_inherited_by_child_protocols():
     class Child(Activity, Protocol):
         steps: int

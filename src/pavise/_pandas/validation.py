@@ -221,14 +221,22 @@ def _run_unique_check(df: pd.DataFrame, check: UniqueCheck) -> None:
 
     # keep=False also marks first occurrences for the error, which is slower than the
     # default, so pay for it only once a duplicate is known to exist.
+    compared = df
     try:
         if not _has_duplicate_rows(df, columns):
             return
-        keys = df.loc[:, columns]
+        # pandas < 3 hashes strings only up to their first NUL character, which can only
+        # merge distinct keys, so look for strings holding one once a duplicate is found
+        # and compare them with the NULs written out instead.
+        compared = _with_nuls_escaped(df, columns)
+        if compared is not df and not _has_duplicate_rows(compared, columns):
+            return
+        keys = compared.loc[:, columns]
     except (TypeError, NotImplementedError):
         # Lists and dicts are unhashable, and pyarrow cannot hash list columns either,
         # so compare such values by content instead.
-        keys = df.loc[:, columns].apply(lambda col: col.astype(object).map(_hashable))
+        compared = _with_nuls_escaped(compared, columns)
+        keys = compared.loc[:, columns].apply(lambda col: col.astype(object).map(_hashable))
         if not keys.duplicated().any():
             return
     duplicated = keys.duplicated(keep=False)
@@ -251,6 +259,45 @@ def _run_unique_check(df: pd.DataFrame, check: UniqueCheck) -> None:
         for _, group in itertools.islice(groups, MAX_SAMPLE_SIZE)
     ]
     raise ValidationError.new_with_duplicate_keys(check.columns, duplicates, groups.ngroups)
+
+
+# pandas 3 hashes the whole string, NUL characters included
+_HASHES_PAST_NUL = int(pd.__version__.split(".")[0]) >= 3
+
+
+def _with_nuls_escaped(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """The DataFrame with NUL characters written out in the given columns, or df if none has one."""
+    escaped = {c: _escape_nuls(df.loc[:, c]) for c in columns}
+    escaped = {c: series for c, series in escaped.items() if series is not None}
+    if not escaped:
+        return df
+    # Set the columns one by one rather than through DataFrame.assign, whose keyword
+    # arguments cannot name a column "self".
+    result = df.copy(deep=False)
+    for column, series in escaped.items():
+        result[column] = series
+    return result
+
+
+def _escape_nuls(series: pd.Series) -> pd.Series | None:
+    """The column with NUL characters in its strings written out, or None if it holds none.
+
+    Backslashes are doubled first, so two strings are equal after escaping only if they were
+    equal before.
+    """
+    dtype = series.dtype
+    if _HASHES_PAST_NUL or not (
+        pd.api.types.is_object_dtype(dtype)
+        or (isinstance(dtype, pd.StringDtype) and dtype.storage == "python")
+    ):
+        return None
+    values = series.to_numpy(dtype=object)
+    if not any(isinstance(v, str) and "\x00" in v for v in values):
+        return None
+    escaped = [
+        v.replace("\\", "\\\\").replace("\x00", "\\0") if isinstance(v, str) else v for v in values
+    ]
+    return pd.Series(escaped, index=series.index, dtype=object, name=series.name)
 
 
 def _has_duplicate_rows(df: pd.DataFrame, columns: list[str]) -> bool:
