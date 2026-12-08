@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from pavise._bounds import is_numpy_temporal, numpy_temporal_attoseconds, temporal_kind
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
 from pavise._violation import Violation, with_length
 from pavise.exceptions import ValidationError
@@ -349,6 +350,15 @@ def _compare(
         # Every value lies on the same side of such a bound as 0 does, so skip comparing
         return series.notna() & bool(op(0, bound))
     try:
+        if temporal_kind(bound) is not None and pd.api.types.is_numeric_dtype(series.dtype):
+            # numpy compares an integer column with a timedelta64 as its count, and refuses
+            # a float column; neither a duration nor an instant bounds numbers:
+            # https://github.com/kitagry/pavise/issues/176
+            raise TypeError(f"{bound!r} cannot bound numbers")
+        if is_numpy_temporal(bound):
+            # pandas reads NaT as matching nothing and raises ValueError for a duration in
+            # months; polars refuses both, so refuse them, and bounds without a unit, here too
+            numpy_temporal_attoseconds(bound)
         if (
             isinstance(bound, date)
             and not isinstance(bound, datetime)
@@ -387,12 +397,9 @@ def _bound_in_float_precision(series: pd.Series, bound: Any) -> Any:
     (https://github.com/kitagry/pavise/issues/163). Rounding first makes every comparison
     exact, so all of them agree with polars.
     """
-    if (
-        not isinstance(bound, (numbers.Real, Decimal))
-        # numpy registers timedelta64 as an integer, and float() reads one in a fine unit as
-        # a plain count, which would compare it with numbers it cannot be compared with
-        or isinstance(bound, np.timedelta64)
-        or not pd.api.types.is_float_dtype(series.dtype)
+    # _compare has already refused a numpy timedelta64 bound, which numpy registers as a number
+    if not isinstance(bound, (numbers.Real, Decimal)) or not pd.api.types.is_float_dtype(
+        series.dtype
     ):
         return bound
     try:
@@ -414,7 +421,12 @@ def _bound_in_float_precision(series: pd.Series, bound: Any) -> Any:
 
 def _outside_integer_dtype(series: pd.Series, bound: Any) -> bool:
     """Whether bound is an integer that a column of the series' integer dtype cannot hold."""
-    if not isinstance(bound, numbers.Integral) or not pd.api.types.is_integer_dtype(series.dtype):
+    if (
+        not isinstance(bound, numbers.Integral)
+        # numpy registers timedelta64 as an integer; _compare refuses it on number columns
+        or temporal_kind(bound) is not None
+        or not pd.api.types.is_integer_dtype(series.dtype)
+    ):
         return False
     # Nullable and pyarrow integer dtypes name their numpy counterpart in numpy_dtype
     info = np.iinfo(getattr(series.dtype, "numpy_dtype", series.dtype))

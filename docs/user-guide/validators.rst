@@ -69,7 +69,12 @@ Validate one-sided numeric or temporal bounds. Use these instead of ``Range(0, f
    ``bool`` and string columns, raises ``ValidationError``
    (for example ``Column 'name': Ge requires a numeric or temporal column, got object``) on both
    backends. A bound that cannot be compared with the column, such as ``Ge(0)`` on a datetime
-   column, also raises ``ValidationError``.
+   column, also raises ``ValidationError``, and so does a duration or an instant on a numeric
+   column (``Le(timedelta(seconds=1))`` on a float column) and an instant on a duration
+   column. numpy's ``datetime64`` and ``timedelta64`` bounds compare exactly with date,
+   datetime and duration columns, as the ``datetime`` and ``timedelta`` they name, even when
+   they are finer than the column's time unit. Both backends decide this the same way. In pavise
+   0.4.0 and earlier they did not (`#176 <https://github.com/kitagry/pavise/issues/176>`_).
 
 .. example-setup
 

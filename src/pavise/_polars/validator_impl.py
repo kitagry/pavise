@@ -16,6 +16,7 @@ except ImportError:
 if TYPE_CHECKING:
     from polars._typing import PolarsDataType
 
+from pavise._bounds import is_numpy_temporal, numpy_temporal_in_unit, temporal_kind
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
 from pavise._violation import Violation, with_length
 from pavise.exceptions import ValidationError
@@ -197,6 +198,9 @@ def _compare(
         # value lies on the same side of it as 0 does
         return series.is_not_null() & bool(op(0, bound))
     try:
+        physical = _physical_bound(series.dtype, op, bound)
+        if physical is not None:
+            return _compare_physical(series, series.to_physical(), series.dtype, op, physical)
         return op(series, _bound_for(series.dtype, bound))
     except (TypeError, NotImplementedError, pl.exceptions.PolarsError) as e:
         raise ValidationError(
@@ -209,7 +213,8 @@ def _compare(
 def _outside_integer_dtype(dtype: "pl.DataType", bound: Any) -> bool:
     """Whether bound is an integer that a column of the integer dtype cannot hold."""
     bits = _INTEGER_BITS.get(dtype.base_type())
-    if bits is None or not isinstance(bound, numbers.Integral):
+    # numpy registers timedelta64 as an integer; _bound_for refuses it on number columns
+    if bits is None or not isinstance(bound, numbers.Integral) or temporal_kind(bound) is not None:
         return False
     if dtype.is_signed_integer():
         lowest, highest = -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
@@ -218,7 +223,57 @@ def _outside_integer_dtype(dtype: "pl.DataType", bound: Any) -> bool:
     return not lowest <= int(bound) <= highest
 
 
+def _physical_bound(dtype: "pl.DataType", op: Callable[[Any, Any], Any], bound: Any) -> int | None:
+    """
+    A numpy datetime64 or timedelta64 bound on a temporal column, as an integer to compare the
+    column's physical values with, or None for any other bound.
+
+    polars refuses such bounds, or (polars < 2) truncates one finer than microseconds, while
+    pandas compares them exactly, as the datetime or timedelta they name:
+    https://github.com/kitagry/pavise/issues/176
+
+    Raises:
+        TypeError: if the bound cannot be compared with the column
+    """
+    if not is_numpy_temporal(bound) or not dtype.is_temporal():
+        return None
+    if temporal_kind(bound) == "instant" and dtype == pl.Date:
+        unit = "D"
+    elif temporal_kind(bound) == "instant" and dtype == pl.Datetime:
+        if getattr(dtype, "time_zone", None) is not None:
+            # A naive instant names no instant of a column with a time zone, as on pandas
+            raise TypeError(f"{bound!r} has no time zone")
+        unit = getattr(dtype, "time_unit", None) or "us"
+    elif temporal_kind(bound) == "duration" and dtype == pl.Duration:
+        unit = getattr(dtype, "time_unit", None) or "us"
+    else:
+        raise TypeError(f"{bound!r} is not of the column's kind")
+    return numpy_temporal_in_unit(bound, unit, op)
+
+
+def _compare_physical(
+    column: Any,
+    physical: Any,
+    dtype: "pl.DataType",
+    op: Callable[[Any, Any], Any],
+    bound: int,
+) -> Any:
+    """``op`` of a column's physical values (a Series or an expression) with an integer bound."""
+    # Date stores Int32 days, and polars raises OverflowError for a bound it cannot hold
+    lowest, highest = (_INT32_MIN, _INT32_MAX) if dtype == pl.Date else (_INT64_MIN, _INT64_MAX)
+    if not lowest <= bound <= highest:
+        # Every value lies on the same side of such a bound as 0 does
+        return column.is_not_null() & bool(op(0, bound))
+    return op(physical, bound)
+
+
 def _bound_for(dtype: "pl.DataType", bound: Any) -> Any:
+    kind = temporal_kind(bound)
+    if kind is not None and (dtype.is_numeric() or (kind == "instant" and dtype == pl.Duration)):
+        # polars compares a duration with a number as its count, and raises its own
+        # ValueError for an instant; pandas reports both as bounds it cannot compare:
+        # https://github.com/kitagry/pavise/issues/176
+        raise TypeError(f"{bound!r} cannot bound {dtype} values")
     if isinstance(bound, date) and not isinstance(bound, datetime) and dtype == pl.Datetime:
         # pandas stores date and datetime columns alike as datetime64 and so accepts a date
         # bound on a datetime column; read it as midnight here so both backends agree
@@ -239,10 +294,8 @@ def _bound_in_float_precision(dtype: "pl.DataType", bound: Any) -> Any:
     """
     from decimal import Decimal
 
-    # numpy registers timedelta64 and datetime64 as numbers, though no float compares with them
-    if not isinstance(bound, (numbers.Real, Decimal)) or getattr(
-        getattr(bound, "dtype", None), "kind", None
-    ) in ("m", "M"):
+    # _bound_for has already refused a numpy timedelta64 bound, which numpy registers as a number
+    if not isinstance(bound, (numbers.Real, Decimal)):
         return bound
     try:
         value = float(bound)
@@ -593,6 +646,9 @@ def _compare_expr(
     """``_compare`` as an expression."""
     if _outside_integer_dtype(dtype, bound):
         return column.is_not_null() & bool(op(0, bound))
+    physical = _physical_bound(dtype, op, bound)
+    if physical is not None:
+        return _compare_physical(column, column.to_physical(), dtype, op, physical)
     return op(column, _bound_for(dtype, bound))
 
 
