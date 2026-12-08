@@ -475,7 +475,7 @@ def _plan_column(
             dict.fromkeys(
                 converted
                 for v in candidates
-                if (converted := convert_value(kind, v)) is not None
+                if (converted := convert_value(kind, _from_datetime64(v))) is not None
                 and within(plan, converted)
                 # A single-precision column cannot hold values that round in single precision
                 and not (extra["float32"] and _float32(converted) != converted)
@@ -620,6 +620,27 @@ def convert_value(kind: Kind, value: Any) -> Any:
     if kind == "timedelta":
         return value // MICROSECOND if isinstance(value, timedelta) else None
     raise AssertionError(kind)
+
+
+def _from_datetime64(value: Any) -> Any:
+    """A ``np.datetime64`` allowed by In as the datetime In reads it as; other values as they are.
+
+    Values the strategies cannot generate are dropped as None: NaT, and values finer than the
+    microseconds values are generated in, though In accepts them.
+    """
+    if not isinstance(value, np.datetime64):
+        return value
+    if np.isnat(value):
+        return None
+    try:
+        micros = value.astype("datetime64[us]")
+    except (OverflowError, ValueError):
+        return None
+    if micros != value:
+        return None
+    # A datetime within Python's range, and an int beyond it
+    as_python = micros.item()
+    return as_python if isinstance(as_python, datetime) else None
 
 
 def _to_float(value: Any) -> float:

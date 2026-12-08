@@ -361,6 +361,11 @@ values the function accepts.
 Datetimes and dates are generated between the years 1700 and 2250, which pandas can hold in
 nanoseconds, and timedeltas within about 100 years. NaN is never generated as a non-null value.
 
+Datetimes are generated in microseconds, so some values allowed by ``In`` are never generated,
+although the validators accept them: a ``np.datetime64`` finer than microseconds, such as
+``np.datetime64("2024-01-01T00:00:00.000000001")``, and ``NaT``. On a date column, as the
+validators read them, only datetimes at midnight are generated, as their dates.
+
 A ``Unique`` column asked to fill almost all of its distinct values is slow, as random values
 keep repeating ones already drawn. For example, filling all 63,488 one-character strings of
 ``Annotated[str, Unique(), MaxLen(1)]`` takes tens of seconds. Keep ``max_rows`` well below

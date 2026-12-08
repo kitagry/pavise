@@ -5,6 +5,7 @@ from dataclasses import make_dataclass
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
+import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
@@ -94,6 +95,9 @@ def column_types(draw: st.DrawFn, backend: Backend, index: bool = False) -> Any:
             if kind is date and draw(st.booleans()):
                 # In reads a naive datetime at midnight as its date on a date column
                 low = datetime.combine(low, datetime.min.time())
+            if kind in (date, datetime) and draw(st.booleans()):
+                # In reads a datetime64 as the datetime it holds
+                high = np.datetime64(high)
             validators.append(In([low, high]))
     if index:
         # pavise validates the pandas index against Python types only
