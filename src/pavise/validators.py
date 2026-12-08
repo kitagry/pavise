@@ -8,13 +8,70 @@ The actual validation logic is implemented in backend-specific modules:
 
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, TypeAlias
 
 # Validators stay hashable for compatibility: code may already put them in sets or dict keys,
 # as Python 3.10 did when deduplicating a union such as Annotated[int, Range(0, 10)] | None.
+
+
+def _same(first: Any, second: Any) -> bool:
+    """Whether two values of validators are the same: of one type (and numpy dtype) and equal."""
+    if first is second:
+        return True
+    if type(first) is not type(second):
+        return False
+    if isinstance(first, (list, tuple, set, frozenset)):
+        # Sets pair up in iteration order, which may tell equal sets apart but never pairs
+        # unequal ones
+        return len(first) == len(second) and all(map(_same, first, second))
+    if isinstance(first, dict):
+        return len(first) == len(second) and all(map(_same, first.items(), second.items()))
+    try:
+        # numpy tells its units apart by dtype only, and cannot compare some units with others
+        if getattr(first, "dtype", None) != getattr(second, "dtype", None):
+            return False
+        return bool(first == second)
+    except Exception:
+        # A value that refuses to be compared, as some of numpy's and pandas' do, is the same
+        # only as itself
+        return False
+
+
+def _hash_of(value: Any) -> int:
+    """A hash that values the same by _same share, also for values Python cannot hash."""
+    if isinstance(value, (list, tuple)):
+        return hash((type(value), *map(_hash_of, value)))
+    try:
+        return hash((type(value), value))
+    except TypeError:
+        return hash(type(value))
+
+
+class _Validator:
+    """
+    Validators are equal when each of their values is of the same type and equal.
+
+    typing caches Annotated by equality, so an equal validator of another annotation stands in
+    for this one: values that compare equal across types, such as 1 and 1.0, would lend a
+    schema another annotation's validator, and numpy raises comparing some units with others:
+    https://github.com/kitagry/pavise/issues/185
+    """
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _Validator) or type(self) is not type(other):
+            return NotImplemented
+        return _same(self._values(), other._values())
+
+    def __hash__(self) -> int:
+        return hash((type(self), _hash_of(self._values())))
+
+    def _values(self) -> tuple[Any, ...]:
+        """The validator's dataclass fields, in order, as dataclasses compare them."""
+        return tuple(getattr(self, field.name) for field in fields(self))  # pyright: ignore[reportArgumentType]
+
 
 # Every bound type the backends can order a numeric or temporal column against
 Bound: TypeAlias = float | Decimal | date | datetime | time | timedelta
@@ -52,8 +109,8 @@ def _require_bound(validator: object, bound: Any) -> None:
         )
 
 
-@dataclass(unsafe_hash=True)
-class Range:
+@dataclass(eq=False)
+class Range(_Validator):
     """Validate that numeric or temporal values are within a specified range.
 
     Example:
@@ -69,8 +126,8 @@ class Range:
         _require_bound(self, self.max)
 
 
-@dataclass(unsafe_hash=True)
-class Ge:
+@dataclass(eq=False)
+class Ge(_Validator):
     """Validate that numeric or temporal values are greater than or equal to a bound.
 
     Example:
@@ -84,8 +141,8 @@ class Ge:
         _require_bound(self, self.value)
 
 
-@dataclass(unsafe_hash=True)
-class Gt:
+@dataclass(eq=False)
+class Gt(_Validator):
     """Validate that numeric or temporal values are strictly greater than a bound.
 
     Example:
@@ -98,8 +155,8 @@ class Gt:
         _require_bound(self, self.value)
 
 
-@dataclass(unsafe_hash=True)
-class Le:
+@dataclass(eq=False)
+class Le(_Validator):
     """Validate that numeric or temporal values are less than or equal to a bound.
 
     Example:
@@ -112,8 +169,8 @@ class Le:
         _require_bound(self, self.value)
 
 
-@dataclass(unsafe_hash=True)
-class Lt:
+@dataclass(eq=False)
+class Lt(_Validator):
     """Validate that numeric or temporal values are strictly less than a bound.
 
     Example:
@@ -126,8 +183,8 @@ class Lt:
         _require_bound(self, self.value)
 
 
-@dataclass(unsafe_hash=True)
-class Unique:
+@dataclass(eq=False)
+class Unique(_Validator):
     """Validate that column values are unique (no duplicates).
 
     Example:
@@ -135,8 +192,8 @@ class Unique:
     """
 
 
-@dataclass
-class In:
+@dataclass(eq=False)
+class In(_Validator):
     """Validate that column values are within a set of allowed values.
 
     Example:
@@ -145,12 +202,9 @@ class In:
 
     allowed_values: list
 
-    def __hash__(self) -> int:
-        return hash(tuple(self.allowed_values))
 
-
-@dataclass(unsafe_hash=True)
-class Regex:
+@dataclass(eq=False)
+class Regex(_Validator):
     r"""Validate that string values match a regular expression pattern.
 
     The whole string must match (``re.fullmatch`` semantics), so ``^`` and ``$``
@@ -163,8 +217,8 @@ class Regex:
     pattern: str
 
 
-@dataclass(unsafe_hash=True)
-class MinLen:
+@dataclass(eq=False)
+class MinLen(_Validator):
     """Validate that string values, or lists, have a minimum length.
 
     On a list column the length is the number of elements.
@@ -177,8 +231,8 @@ class MinLen:
     min_length: int
 
 
-@dataclass(unsafe_hash=True)
-class MaxLen:
+@dataclass(eq=False)
+class MaxLen(_Validator):
     """Validate that string values, or lists, have a maximum length.
 
     On a list column the length is the number of elements.
@@ -191,8 +245,8 @@ class MaxLen:
     max_length: int
 
 
-@dataclass(unsafe_hash=True)
-class Custom:
+@dataclass(eq=False)
+class Custom(_Validator):
     """Validate using a custom validation function.
 
     The function should accept a single value and return True if valid, False otherwise.
