@@ -1,6 +1,6 @@
 """Polars backend for type-parameterized DataFrame with Protocol-based schema validation."""
 
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Self, TypeVar
 
 try:
     import polars as pl
@@ -121,13 +121,7 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
 
         return TypedLazyFrame
 
-    def __new__(cls, data: pl.LazyFrame, strict: bool = False):  # noqa: ARG003
-        """Create LazyFrame instance by copying internal state from source."""
-        instance = object.__new__(cls)
-        instance._ldf = data._ldf
-        return instance
-
-    def __init__(self, _data: pl.LazyFrame, strict: bool = False):
+    def __init__(self, data: pl.LazyFrame, strict: bool = False):
         """
         Initialize LazyFrame with schema validation.
 
@@ -135,8 +129,22 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
             data: Polars LazyFrame to wrap
             strict: If True, raise error on extra columns not in schema
         """
+        self._ldf = data._ldf
         if self._schema is not None:
             validate_lazyframe_schema(self, self._schema, strict=strict)
+
+    @classmethod
+    def _from_pyldf(cls, ldf: Any) -> pl.LazyFrame:
+        # polars builds the result of select, filter and the like with cls._from_pyldf.
+        # Those can change the columns, so they return a plain LazyFrame that collect()
+        # does not validate against the schema.
+        return pl.LazyFrame._from_pyldf(ldf)
+
+    def clone(self) -> Self:
+        """Copy this LazyFrame into the same class, without validating it again."""
+        cloned = object.__new__(type(self))
+        cloned._ldf = self._ldf.clone()
+        return cloned
 
     def collect(self) -> "DataFrame[SchemaT_co]":  # type: ignore[override]
         """

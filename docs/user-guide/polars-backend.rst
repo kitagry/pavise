@@ -229,3 +229,18 @@ polars preserves immutability, but type information is still lost:
 
    # Re-validate if needed
    revalidated = DataFrame[ResultSchema](result)
+
+The same holds for ``LazyFrame[Schema]``. Methods that build a new query, such as ``select``,
+``filter`` and ``with_columns``, return a plain ``pl.LazyFrame``, so ``collect()`` does not validate
+the result against the schema. ``clone()``, ``copy.copy()`` and ``copy.deepcopy()`` keep
+``LazyFrame[Schema]``.
+
+.. code-block:: python
+
+   validated_lf = LazyFrame[UserSchema](df.lazy())
+
+   # result_lf is a plain pl.LazyFrame
+   result_lf = validated_lf.filter(pl.col("age") > 25)
+
+   # Wrap it again to validate it on collect()
+   revalidated_lf = LazyFrame[UserSchema](result_lf)
