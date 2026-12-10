@@ -12,7 +12,7 @@ from typing import (
 import pandas as pd
 
 from pavise._pandas.validation import INDEX_COLUMN_NAME, validate_dataframe
-from pavise._subscript import once_per_schema
+from pavise._subscript import once_per_schema, reduce_by_schema
 from pavise.types import NotRequiredColumn
 
 __all__ = ["DataFrame", "NotRequiredColumn"]
@@ -90,6 +90,10 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         pd.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
             validate_dataframe(self, self._schema, strict=strict)
+
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
+        return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
 
     @classmethod
     def make_empty(cls) -> "DataFrame[SchemaT_co]":

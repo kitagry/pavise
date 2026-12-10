@@ -11,7 +11,7 @@ from pavise._annotations import dataframe_columns, parse_annotation
 from pavise._polars.dtypes import dtype_for_type
 from pavise._polars.nested import nested_dtype
 from pavise._polars.validation import validate_dataframe, validate_lazyframe_schema
-from pavise._subscript import once_per_schema
+from pavise._subscript import once_per_schema, reduce_by_schema
 from pavise.types import NotRequiredColumn
 
 __all__ = ["DataFrame", "LazyFrame", "NotRequiredColumn"]
@@ -83,6 +83,10 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         pl.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
             validate_dataframe(self, self._schema, strict=strict)
+
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
+        return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
 
     @classmethod
     def make_empty(cls) -> "DataFrame[SchemaT_co]":

@@ -37,3 +37,30 @@ def once_per_schema(class_getitem: ClassGetitem) -> ClassGetitem:
             return class_getitem(cls, schema)
 
     return wrapper
+
+
+def reduce_by_schema(obj: Any, origin: Any, reduced: Any) -> Any:
+    """
+    Make the pickle of an ``origin[Schema]`` instance refer to ``origin`` and the schema.
+
+    The class that ``__class_getitem__`` creates is local, so pickle cannot find it by
+    name. ``reduced`` is what the pandas or polars base class returns from
+    ``__reduce_ex__``; its state is kept as is.
+    """
+    schema = obj._schema
+    # A user's own subclass can be found by name, so pickle it the usual way
+    if schema is None or type(obj) is not origin[schema]:
+        return reduced
+    return (new_subscripted, (origin, schema), *reduced[2:])
+
+
+# Pickles refer to this function by its module and name, so moving or renaming it
+# breaks loading the pickles that were already dumped
+def new_subscripted(origin: Any, schema: Any) -> Any:
+    """
+    Create an empty ``origin[schema]`` instance for pickle to restore the state into.
+
+    The state is not validated again, as pickle restores the object that was dumped.
+    """
+    cls = origin[schema]
+    return cls.__new__(cls)
