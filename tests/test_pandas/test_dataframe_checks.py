@@ -1,6 +1,6 @@
 """Tests for DataFrame-level checks (@dataframe_check) on the pandas backend."""
 
-from typing import Protocol
+from typing import Protocol, cast
 
 import pandas as pd
 import pytest
@@ -93,7 +93,7 @@ def test_scalar_check_error_has_no_samples():
 
 
 def total_matches_parts(df: pd.DataFrame) -> pd.Series:
-    return df["total"] == df["a"] + df["b"]
+    return cast(pd.Series, df["total"] == df["a"] + df["b"])
 
 
 @dataframe_check(lambda df: df["a"] >= 0, name="a_non_negative")
