@@ -133,6 +133,10 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
         if self._schema is not None:
             validate_lazyframe_schema(self, self._schema, strict=strict)
 
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        """Pickle a LazyFrame[Schema] instance as LazyFrame and the schema."""
+        return reduce_by_schema(self, LazyFrame, super().__reduce_ex__(protocol))
+
     @classmethod
     def _from_pyldf(cls, ldf: Any) -> pl.LazyFrame:
         # polars builds the result of select, filter and the like with cls._from_pyldf.

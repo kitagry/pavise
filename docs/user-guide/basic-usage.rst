@@ -439,4 +439,5 @@ data was pickled, for example when reading an old cache, validate it again:
 
    revalidated = DataFrame[UserSchema](loaded)
 
-``polars.LazyFrame[Schema]`` cannot be pickled yet.
+A polars ``LazyFrame[Schema]`` can be pickled in the same way and loads as
+``LazyFrame[Schema]`` again.
