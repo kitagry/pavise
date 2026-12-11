@@ -401,3 +401,42 @@ The ``make_empty()`` method supports all schema features:
 * Literal types (uses base type)
 * Annotated types with validators (uses base type, validators not applied)
 * Backend-specific types (pandas ExtensionDtype, polars DataType)
+
+Pickling
+--------
+
+A validated ``DataFrame[Schema]`` can be pickled, so it can be returned from a
+``multiprocessing`` worker or stored in a pickle cache. It loads as
+``DataFrame[Schema]`` again, for both the pandas and the polars backend.
+
+.. example-skip
+
+.. code-block:: python
+
+   import pickle
+   from typing import Protocol
+
+   import pandas as pd
+   from pavise.pandas import DataFrame
+
+   class UserSchema(Protocol):
+       user_id: int
+
+   validated = DataFrame[UserSchema](pd.DataFrame({"user_id": [1, 2]}))
+   loaded = pickle.loads(pickle.dumps(validated))
+   assert isinstance(loaded, DataFrame[UserSchema])
+
+The schema is pickled by reference, like any other class, so it must be importable
+where the DataFrame is loaded. A schema defined inside a function cannot be pickled,
+and ``pickle.dumps`` raises an error for it.
+
+Loading does not validate the data again. If the schema may have changed since the
+data was pickled, for example when reading an old cache, validate it again:
+
+.. example-skip
+
+.. code-block:: python
+
+   revalidated = DataFrame[UserSchema](loaded)
+
+``polars.LazyFrame[Schema]`` cannot be pickled yet.
