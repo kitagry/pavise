@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -23,6 +23,9 @@ from pavise._regex import fullmatch_pattern, invalid_pattern_error
 from pavise._violation import Violation, with_length
 from pavise.exceptions import ValidationError
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
+
+# The units of a datetime column, on numpy and on pyarrow storage
+TimeUnit = Literal["s", "ms", "us", "ns"]
 
 # Maximum number of invalid sample values to show in error messages
 MAX_SAMPLE_SIZE = 5
@@ -217,7 +220,7 @@ def _date_schema_in_values(values: Iterable[Any]) -> list[Any]:
     return others + _date_in_values(temporal)
 
 
-def _timestamp_in_values(values: Iterable[Any], unit: str, aware: bool) -> list[pd.Timestamp]:
+def _timestamp_in_values(values: Iterable[Any], unit: TimeUnit, aware: bool) -> list[pd.Timestamp]:
     """The allowed values that can equal a value of a datetime column of the unit."""
     timestamps = []
     for value in values:
