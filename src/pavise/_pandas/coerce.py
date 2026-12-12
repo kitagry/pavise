@@ -1,0 +1,163 @@
+"""Conversion of DataFrame columns to the types their schema declares, without losing values."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from pavise._annotations import SchemaColumn, dataframe_columns, literal_base_type
+from pavise._pandas.validation import (
+    INDEX_COLUMN_NAME,
+    NULLABLE_TYPE_TO_DTYPE,
+    TYPE_CHECKERS,
+    TYPE_TO_DTYPE,
+    _is_untyped_all_null,
+)
+from pavise._pandas.validator_impl import get_invalid_samples
+from pavise.exceptions import ValidationError
+
+
+def coerce_dataframe(df: pd.DataFrame, schema: type) -> pd.DataFrame:
+    """
+    Convert the columns that fail the schema's type check to the declared types.
+
+    Columns that already pass, and columns that cannot be converted without losing values
+    in a way coercion covers, are left for validation to report.
+
+    Raises:
+        ValidationError: If converting a column would change some of its values
+    """
+    converted: dict[str, pd.Series] = {}
+    for col_name, column in dataframe_columns(schema).items():
+        if col_name == INDEX_COLUMN_NAME or column.nested or col_name not in df.columns:
+            continue
+        # Validation reports a duplicated name; there is no single column to convert.
+        if len(df.columns.get_indexer_for([col_name])) > 1:
+            continue
+        series = _coerce_column(df[col_name], column)  # type: ignore[arg-type]
+        if series is not None:
+            converted[col_name] = series
+    if not converted:
+        return df
+    # Set the columns one by one rather than through DataFrame.assign, whose keyword
+    # arguments cannot name a column "self".
+    result = df.copy(deep=False)
+    for col_name, series in converted.items():
+        result[col_name] = series
+    return result
+
+
+def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
+    """The column converted to its declared type, or None to leave it as it is."""
+    base_type = literal_base_type(column.base_type)
+
+    if isinstance(base_type, pd.api.extensions.ExtensionDtype):
+        if series.dtype == base_type:
+            return None
+        return _coerce_to_extension_dtype(series, base_type)
+
+    if isinstance(base_type, tuple) or base_type is Any or base_type not in TYPE_CHECKERS:
+        return None
+    checker = TYPE_CHECKERS[base_type]
+    if checker.dtype(series):
+        return None
+    if series.isna().any():
+        if not column.nullable:
+            # Converting cannot make it valid; validation tells that it holds nulls.
+            return None
+        if _is_untyped_all_null(series):
+            return series.astype(NULLABLE_TYPE_TO_DTYPE[base_type])
+
+    inferred = _inferred(series)
+    if base_type in (int, float, bool):
+        target = (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
+        return _coerce_number(
+            series, inferred, pd.api.types.pandas_dtype(target), base_type.__name__
+        )
+    # Python objects of the declared type become its dtype, and strings are never parsed.
+    return inferred if checker.dtype(inferred) else None
+
+
+def _inferred(series: pd.Series) -> pd.Series:
+    """The column in the dtype its values infer to, if it holds Python objects or categories."""
+    if series.dtype == object or isinstance(series.dtype, pd.CategoricalDtype):
+        inferred = series.astype(object).infer_objects()
+        # infer_objects keeps bools with nulls as objects, while boolean holds them.
+        if inferred.dtype == object and pd.api.types.infer_dtype(inferred) == "boolean":
+            return inferred.astype("boolean")
+        return inferred
+    return series
+
+
+def _coerce_to_extension_dtype(
+    series: pd.Series, dtype: pd.api.extensions.ExtensionDtype
+) -> pd.Series | None:
+    inferred = _inferred(series)
+    if isinstance(dtype, pd.DatetimeTZDtype):
+        # A naive column would have to assume a time zone, which changes what its values mean.
+        if not isinstance(inferred.dtype, pd.DatetimeTZDtype):
+            return None
+        converted = inferred.astype(dtype)
+        lost = (converted.astype(inferred.dtype) != inferred) & inferred.notna()
+        _raise_if_lost(series, lost.to_numpy(dtype=bool), str(dtype))
+        return converted
+    if _numpy_dtype(dtype) is not None:
+        return _coerce_number(series, inferred, dtype, str(dtype))
+    return None
+
+
+def _numpy_dtype(dtype: Any) -> np.dtype | None:
+    """The numpy dtype of a numeric or bool dtype, masked ones included, or None."""
+    if isinstance(dtype, np.dtype):
+        return dtype if dtype.kind in "biuf" else None
+    numpy_dtype = getattr(dtype, "numpy_dtype", None)
+    if isinstance(numpy_dtype, np.dtype) and numpy_dtype.kind in "biuf":
+        return numpy_dtype
+    return None
+
+
+def _coerce_number(
+    original: pd.Series, series: pd.Series, target: Any, type_name: str
+) -> pd.Series | None:
+    """
+    Convert a numeric or bool column to ``target``, raising if a value would change.
+
+    ``original`` is the column as given, reported in the error; ``series`` is it with the
+    dtype its values infer to.
+    """
+    source_dtype = _numpy_dtype(series.dtype)
+    target_dtype = _numpy_dtype(target)
+    if source_dtype is None or target_dtype is None:
+        return None
+    na = series.isna().to_numpy(dtype=bool)
+    values = series.to_numpy(dtype=source_dtype, na_value=0)
+    # numpy casts out-of-range values and fractions without raising, so a value is kept
+    # only if converting it back gives it again.
+    with np.errstate(invalid="ignore", over="ignore"):
+        converted = values.astype(target_dtype)
+        lost = converted.astype(source_dtype) != values
+    # int64 and uint64 wrap into each other and back, keeping only the bits.
+    lost |= (converted < 0) != (values < 0)
+    if original.dtype == object or isinstance(original.dtype, pd.CategoricalDtype):
+        # infer_objects gives ints with nulls float64, which rounds those beyond 2**53, so
+        # compare with the Python objects as given.
+        # to_numpy(dtype=object) of a categorical goes through float64 as well.
+        lost |= converted.astype(object) != original.astype(object).to_numpy()
+    _raise_if_lost(original, lost & ~na, type_name)
+    result = pd.Series(converted, index=series.index, name=series.name).astype(target)
+    return result.mask(na) if na.any() else result
+
+
+def _raise_if_lost(series: pd.Series, lost: np.ndarray, type_name: str) -> None:
+    if not lost.any():
+        return
+    samples, total_invalid = get_invalid_samples(series, pd.Series(lost, index=series.index))
+    raise ValidationError.new_with_samples(
+        str(series.name),
+        f"cannot coerce {series.dtype} to {type_name} without losing values",
+        samples,
+        total_invalid,
+        repr,
+    )

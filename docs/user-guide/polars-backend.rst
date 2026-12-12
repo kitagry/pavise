@@ -184,6 +184,28 @@ LazyFrame validation happens in two stages:
    # Range validation fails on collect()
    df = validated_lf.collect()  # Raises ValidationError: age out of range
 
+.. _polars-lazyframe-coerce:
+
+Coercing LazyFrames
+~~~~~~~~~~~~~~~~~~~
+
+``LazyFrame[Schema].coerce(lf)`` decides the conversions from ``collect_schema()`` and adds
+them to the plan, so the schema check on construction sees the converted types. Whether a
+value would be lost is checked when the LazyFrame is collected, also after further
+operations such as ``filter``:
+
+.. example-raises: ValidationError
+
+.. code-block:: python
+
+   class Schema(Protocol):
+       a: int
+
+   coerced = LazyFrame[Schema].coerce(pl.LazyFrame({"a": [1.0, 1.5]}))
+   print(coerced.collect_schema())  # Schema({'a': Int64})
+
+   coerced.collect()  # Raises ValidationError: cannot coerce Float64 to int
+
 Creating Empty LazyFrames
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 

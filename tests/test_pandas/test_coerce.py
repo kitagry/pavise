@@ -1,0 +1,287 @@
+"""Tests for DataFrame[Schema].coerce, which converts columns to the schema's types losslessly."""
+
+from datetime import datetime, timedelta
+from typing import Annotated, Literal, Protocol
+
+import pandas as pd
+import pandas.testing as pdt
+import pytest
+
+from pavise.exceptions import ValidationError
+from pavise.pandas import DataFrame
+from pavise.validators import Range
+
+
+class Ints(Protocol):
+    a: int
+
+
+def test_coerce_converts_integral_floats_to_int() -> None:
+    coerced = DataFrame[Ints].coerce(pd.DataFrame({"a": [1.0, 2.0]}))
+
+    assert type(coerced) is DataFrame[Ints]
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": [1, 2]}))
+
+
+def test_coerce_rejects_floats_with_a_fraction_with_the_rows() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[Ints].coerce(pd.DataFrame({"a": [1.0, 1.5, 2.0, 2.25]}))
+
+    assert str(exc_info.value) == (
+        "Column 'a': cannot coerce float64 to int without losing values\n\n"
+        "Sample invalid values (showing first 2 of 2):\n"
+        "  Row 1: 1.5\n"
+        "  Row 3: 2.25"
+    )
+
+
+class OptionalInts(Protocol):
+    a: int | None
+
+
+class Floats(Protocol):
+    a: float
+
+
+class Bools(Protocol):
+    a: bool
+
+
+class OptionalBools(Protocol):
+    a: bool | None
+
+
+class Strs(Protocol):
+    a: str
+
+
+class Datetimes(Protocol):
+    a: datetime
+
+
+class Timedeltas(Protocol):
+    a: timedelta
+
+
+def test_coerce_keeps_nulls_of_an_optional_int_as_int64() -> None:
+    coerced = DataFrame[OptionalInts].coerce(pd.DataFrame({"a": [1.0, None]}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([1, None], dtype="Int64")})
+    )
+
+
+def test_coerce_converts_an_optional_int_without_nulls_to_int64() -> None:
+    coerced = DataFrame[OptionalInts].coerce(pd.DataFrame({"a": [1.0, 2.0]}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([1, 2], dtype="Int64")})
+    )
+
+
+def test_coerce_gives_an_all_null_optional_column_the_nullable_dtype() -> None:
+    coerced = DataFrame[OptionalInts].coerce(pd.DataFrame({"a": [None, None]}, dtype=object))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([None, None], dtype="Int64")})
+    )
+
+
+def test_coerce_leaves_nulls_of_a_non_optional_column_to_validation() -> None:
+    with pytest.raises(ValidationError, match="is non-optional but contains null values"):
+        DataFrame[Ints].coerce(pd.DataFrame({"a": [1.0, None]}))
+
+
+def test_coerce_converts_ints_to_float() -> None:
+    coerced = DataFrame[Floats].coerce(pd.DataFrame({"a": [1, 2]}))
+
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": [1.0, 2.0]}))
+
+
+def test_coerce_rejects_ints_that_float_cannot_hold_exactly() -> None:
+    with pytest.raises(ValidationError, match="cannot coerce int64 to float without losing"):
+        DataFrame[Floats].coerce(pd.DataFrame({"a": [2**53 + 1]}))
+
+
+@pytest.mark.parametrize(
+    ("values", "dtype_name"),
+    [
+        (pd.Series([2**53 + 1, None], dtype=object), "object"),
+        (pd.Series(pd.Categorical([2**53 + 1, None], categories=[2**53 + 1])), "category"),
+    ],
+)
+def test_coerce_rejects_ints_with_nulls_that_float_would_round(
+    values: pd.Series, dtype_name: str
+) -> None:
+    # infer_objects gives ints with nulls float64, which cannot hold 2**53 + 1
+    with pytest.raises(ValidationError, match=f"cannot coerce {dtype_name} to int without losing"):
+        DataFrame[OptionalInts].coerce(pd.DataFrame({"a": values}))
+
+
+def test_coerce_rejects_int_objects_that_float_would_round_for_an_annotated_dtype() -> None:
+    class MaskedInts(Protocol):
+        a: pd.Int64Dtype()  # type: ignore[valid-type]
+
+    values = pd.Series([2**53 + 1, None], dtype=object)
+
+    with pytest.raises(ValidationError, match="cannot coerce object to Int64 without losing"):
+        DataFrame[MaskedInts].coerce(pd.DataFrame({"a": values}))
+
+
+def test_coerce_rejects_negative_values_for_an_unsigned_dtype() -> None:
+    class Unsigned(Protocol):
+        a: pd.UInt64Dtype()  # type: ignore[valid-type]
+
+    with pytest.raises(ValidationError, match="Row 0: -1"):
+        DataFrame[Unsigned].coerce(pd.DataFrame({"a": [-1]}))
+
+
+def test_coerce_converts_zeros_and_ones_to_bool() -> None:
+    coerced = DataFrame[Bools].coerce(pd.DataFrame({"a": [0, 1]}))
+
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": [False, True]}))
+
+
+def test_coerce_rejects_numbers_other_than_zero_and_one_for_bool() -> None:
+    with pytest.raises(ValidationError, match="cannot coerce int64 to bool without losing"):
+        DataFrame[Bools].coerce(pd.DataFrame({"a": [0, 2]}))
+
+
+def test_coerce_converts_bools_to_int() -> None:
+    coerced = DataFrame[Ints].coerce(pd.DataFrame({"a": [False, True]}))
+
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": [0, 1]}))
+
+
+def test_coerce_keeps_nulls_of_optional_bool_objects_as_boolean() -> None:
+    coerced = DataFrame[OptionalBools].coerce(pd.DataFrame({"a": [True, None]}, dtype=object))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([True, None], dtype="boolean")})
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "values", "expected"),
+    [
+        pytest.param(Ints, [1, 2], pd.Series([1, 2]), id="int"),
+        pytest.param(Floats, [1.5, 2], pd.Series([1.5, 2.0]), id="float"),
+        pytest.param(
+            Datetimes,
+            [datetime(2024, 1, 1), datetime(2024, 1, 2)],
+            pd.Series(pd.to_datetime(["2024-01-01", "2024-01-02"])),
+            id="datetime",
+        ),
+        pytest.param(
+            Timedeltas,
+            [timedelta(days=1)],
+            pd.Series(pd.to_timedelta(["1 day"])),
+            id="timedelta",
+        ),
+    ],
+)
+def test_coerce_converts_python_objects_to_the_dtype_of_the_type(
+    schema: type, values: list[object], expected: pd.Series
+) -> None:
+    coerced = DataFrame[schema].coerce(pd.DataFrame({"a": pd.Series(values, dtype=object)}))
+
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": expected}))
+
+
+@pytest.mark.parametrize(
+    ("schema", "values"),
+    [
+        pytest.param(Ints, ["1"], id="str to int"),
+        pytest.param(Floats, ["1.5"], id="str to float"),
+        pytest.param(Datetimes, ["2024-01-01"], id="str to datetime"),
+    ],
+)
+def test_coerce_does_not_parse_strings(schema: type, values: list[str]) -> None:
+    with pytest.raises(ValidationError, match="expected"):
+        DataFrame[schema].coerce(pd.DataFrame({"a": pd.Series(values, dtype=object)}))
+
+
+def test_coerce_converts_the_values_of_a_literal() -> None:
+    class Levels(Protocol):
+        a: Literal[1, 2]
+
+    coerced = DataFrame[Levels].coerce(pd.DataFrame({"a": [1.0, 2.0]}))
+
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": [1, 2]}))
+
+
+def test_coerce_converts_to_an_annotated_masked_dtype() -> None:
+    class NullableInts(Protocol):
+        a: pd.Int64Dtype()  # type: ignore[valid-type]
+
+    coerced = DataFrame[NullableInts].coerce(pd.DataFrame({"a": [1.0, None]}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([1, None], dtype="Int64")})
+    )
+
+
+def test_coerce_converts_a_time_zone_to_the_annotated_one() -> None:
+    class Utc(Protocol):
+        a: pd.DatetimeTZDtype("ns", "UTC")  # type: ignore[valid-type]
+
+    tokyo = pd.Series(pd.to_datetime(["2024-01-01 09:00"]).tz_localize("Asia/Tokyo"))
+
+    coerced = DataFrame[Utc].coerce(pd.DataFrame({"a": tokyo}))
+
+    expected = pd.Series(
+        pd.to_datetime(["2024-01-01 00:00"]).tz_localize("UTC"), dtype="datetime64[ns, UTC]"
+    )
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": expected}))
+
+
+def test_coerce_does_not_assume_a_time_zone_for_naive_datetimes() -> None:
+    class Utc(Protocol):
+        a: pd.DatetimeTZDtype("ns", "UTC")  # type: ignore[valid-type]
+
+    with pytest.raises(ValidationError, match="expected datetime64\\[ns, UTC\\], got datetime64"):
+        DataFrame[Utc].coerce(pd.DataFrame({"a": pd.to_datetime(["2024-01-01"])}))
+
+
+def test_coerce_leaves_columns_of_the_declared_type_as_they_are() -> None:
+    coerced = DataFrame[Ints].coerce(pd.DataFrame({"a": pd.Series([1], dtype="int32")}))
+
+    assert coerced["a"].dtype == "int32"
+
+
+def test_coerce_does_not_modify_the_given_dataframe() -> None:
+    given = pd.DataFrame({"a": [1.0]})
+
+    DataFrame[Ints].coerce(given)
+
+    pdt.assert_frame_equal(given, pd.DataFrame({"a": [1.0]}))
+
+
+def test_coerce_leaves_union_columns_to_validation() -> None:
+    class IntOrStr(Protocol):
+        a: int | str
+
+    with pytest.raises(ValidationError, match="expected int \\| str"):
+        DataFrame[IntOrStr].coerce(pd.DataFrame({"a": [1.5]}))
+
+
+def test_coerce_validates_the_converted_values() -> None:
+    class Small(Protocol):
+        a: Annotated[int, Range(0, 1)]
+
+    with pytest.raises(ValidationError, match="Row 0: 5"):
+        DataFrame[Small].coerce(pd.DataFrame({"a": [5.0]}))
+
+
+def test_coerce_rejects_extra_columns_in_strict_mode() -> None:
+    with pytest.raises(ValidationError, match="Strict mode: unexpected columns \\['b'\\]"):
+        DataFrame[Ints].coerce(pd.DataFrame({"a": [1.0], "b": [1]}), strict=True)
+
+
+def test_coerce_converts_a_column_named_self() -> None:
+    class SelfColumn(Protocol):
+        self: int
+
+    coerced = DataFrame[SelfColumn].coerce(pd.DataFrame({"self": [1.0]}))
+
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"self": [1]}))

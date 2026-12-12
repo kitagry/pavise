@@ -8,6 +8,7 @@ except ImportError:
     raise ImportError("Polars is not installed. Install it with: pip install pavise[polars]")
 
 from pavise._annotations import dataframe_columns, parse_annotation
+from pavise._polars.coerce import coerce_dataframe, coerce_lazyframe
 from pavise._polars.dtypes import dtype_for_type
 from pavise._polars.nested import nested_dtype
 from pavise._polars.validation import validate_dataframe, validate_lazyframe_schema
@@ -89,6 +90,26 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
 
     @classmethod
+    def coerce(cls, data: pl.DataFrame, *, strict: bool = False) -> Self:
+        """
+        Convert the columns to the schema's types, then validate the result.
+
+        Only conversions that keep every value are made: a float column becomes int only
+        if all its values are whole numbers. Columns that already have the schema's types
+        are left as they are, and ``data`` is not modified.
+
+        Args:
+            data: DataFrame to convert and validate
+            strict: If True, raise error on extra columns not in schema
+
+        Raises:
+            ValidationError: If a conversion would change a value, or validation fails
+        """
+        if cls._schema is not None:
+            data = coerce_dataframe(data, cls._schema)
+        return cls(data, strict=strict)
+
+    @classmethod
     def make_empty(cls) -> "DataFrame[SchemaT_co]":
         """
         Create an empty DataFrame with columns from the schema.
@@ -161,6 +182,27 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
         if self._schema is not None:
             return DataFrame[self._schema](df)
         return DataFrame(df)
+
+    @classmethod
+    def coerce(cls, data: pl.LazyFrame, *, strict: bool = False) -> Self:
+        """
+        Convert the columns to the schema's types, then validate the result.
+
+        Only conversions that keep every value are made: a float column becomes int only
+        if all its values are whole numbers. Columns that already have the schema's types
+        are left as they are, and ``data`` is not modified.
+
+        Args:
+            data: LazyFrame to convert and validate
+            strict: If True, raise error on extra columns not in schema
+
+        Raises:
+            ValidationError: If the schema check fails. A conversion that would change a value
+                raises when the LazyFrame, or one built from it, is collected
+        """
+        if cls._schema is not None:
+            data = coerce_lazyframe(data, cls._schema)
+        return cls(data, strict=strict)
 
     @classmethod
     def make_empty(cls) -> "LazyFrame[SchemaT_co]":
