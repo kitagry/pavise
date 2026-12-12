@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
@@ -20,47 +19,6 @@ from pavise._polars.validator_impl import get_invalid_samples
 from pavise.exceptions import ValidationError
 
 
-@dataclass(frozen=True)
-class Conversion:
-    """A column to convert, decided from its dtype alone so LazyFrames need not collect."""
-
-    column: str
-    dtype: pl.DataType
-    type_name: str
-
-    def apply(self, series: pl.Series) -> pl.Series:
-        """Convert the column, raising if a value would change."""
-        converted = series.cast(self.dtype, strict=False)
-        if series.dtype == pl.Null:
-            return converted
-        # polars casts fractions and out-of-range floats without raising, so a value is kept
-        # only if converting it back gives it again. Failed casts give null instead.
-        back = converted.cast(series.dtype, strict=False)
-        lost = series.is_not_null() & (back.is_null() | (back != series)).fill_null(True)
-        if lost.any():
-            samples, total_invalid = get_invalid_samples(series, lost)
-            raise ValidationError.new_with_samples(
-                series.name,
-                f"cannot coerce {series.dtype} to {self.type_name} without losing values",
-                samples,
-                total_invalid,
-                repr,
-            )
-        return converted
-
-
-def conversions(df_schema: pl.Schema, schema: type) -> list[Conversion]:
-    """The conversions that give the columns of ``df_schema`` the types ``schema`` declares."""
-    result = []
-    for col_name, column in dataframe_columns(schema).items():
-        if column.nested or col_name not in df_schema:
-            continue
-        target = _target_dtype(df_schema[col_name], column)
-        if target is not None:
-            result.append(Conversion(col_name, *target))
-    return result
-
-
 def coerce_dataframe(df: pl.DataFrame, schema: type) -> pl.DataFrame:
     """
     Convert the columns that fail the schema's type check to the declared types.
@@ -68,20 +26,36 @@ def coerce_dataframe(df: pl.DataFrame, schema: type) -> pl.DataFrame:
     Raises:
         ValidationError: If converting a column would change some of its values
     """
-    planned = conversions(df.schema, schema)
-    if not planned:
-        return df
-    return df.with_columns(c.apply(df.get_column(c.column)) for c in planned)
+    df_schema = df.schema
+    converted = []
+    for col_name, column in dataframe_columns(schema).items():
+        if column.nested or col_name not in df_schema:
+            continue
+        target = _target_dtype(df_schema[col_name], column)
+        if target is not None:
+            converted.append(_convert(df.get_column(col_name), *target))
+    return df.with_columns(converted) if converted else df
 
 
-def coerce_lazyframe(lf: pl.LazyFrame, schema: type) -> pl.LazyFrame:
-    """Add the conversions to the plan; values that would change raise when it is collected."""
-    planned = conversions(lf.collect_schema(), schema)
-    if not planned:
-        return lf
-    return lf.with_columns(
-        pl.col(c.column).map_batches(c.apply, return_dtype=c.dtype) for c in planned
-    )
+def _convert(series: pl.Series, dtype: pl.DataType, type_name: str) -> pl.Series:
+    """Convert the column to ``dtype``, raising if a value would change."""
+    converted = series.cast(dtype, strict=False)
+    if series.dtype == pl.Null:
+        return converted
+    # polars casts fractions and out-of-range floats without raising, so a value is kept
+    # only if converting it back gives it again. Failed casts give null instead.
+    back = converted.cast(series.dtype, strict=False)
+    lost = series.is_not_null() & (back.is_null() | (back != series)).fill_null(True)
+    if lost.any():
+        samples, total_invalid = get_invalid_samples(series, lost)
+        raise ValidationError.new_with_samples(
+            series.name,
+            f"cannot coerce {series.dtype} to {type_name} without losing values",
+            samples,
+            total_invalid,
+            repr,
+        )
+    return converted
 
 
 def _is_number(dtype: pl.DataType) -> bool:

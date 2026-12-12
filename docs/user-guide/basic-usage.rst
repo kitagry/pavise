@@ -403,8 +403,8 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
   left as they are. The given DataFrame is not modified.
 * ``coerce`` takes ``strict=`` like the constructor.
 
-``pavise.polars.DataFrame`` and ``LazyFrame`` have the same method. See
-:ref:`polars-lazyframe-coerce` for when ``LazyFrame`` checks the values.
+``pavise.polars.DataFrame`` has the same method. ``LazyFrame`` has none; collect it
+first, see :ref:`polars-lazyframe-coerce`.
 
 Creating Empty DataFrames
 --------------------------

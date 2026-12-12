@@ -1,4 +1,4 @@
-"""Tests for DataFrame[Schema].coerce and LazyFrame[Schema].coerce with polars."""
+"""Tests for DataFrame[Schema].coerce with polars."""
 
 from datetime import date, datetime
 from typing import Annotated, Literal, Protocol
@@ -11,7 +11,7 @@ import polars as pl
 from polars.testing import assert_frame_equal
 
 from pavise.exceptions import ValidationError
-from pavise.polars import DataFrame, LazyFrame
+from pavise.polars import DataFrame
 from pavise.validators import Range
 
 
@@ -232,31 +232,3 @@ def test_coerce_validates_the_converted_values() -> None:
 def test_coerce_rejects_extra_columns_in_strict_mode() -> None:
     with pytest.raises(ValidationError, match="Strict mode"):
         DataFrame[Ints].coerce(pl.DataFrame({"a": [1.0], "b": [1]}), strict=True)
-
-
-def test_lazyframe_coerce_converts_the_schema_before_collecting() -> None:
-    coerced = LazyFrame[Ints].coerce(pl.LazyFrame({"a": [1.0, 2.0]}))
-
-    assert type(coerced) is LazyFrame[Ints]
-    assert coerced.collect_schema() == pl.Schema({"a": pl.Int64})
-
-
-def test_lazyframe_coerce_converts_the_values_when_collected() -> None:
-    collected = LazyFrame[Ints].coerce(pl.LazyFrame({"a": [1.0, 2.0]})).collect()
-
-    assert type(collected) is DataFrame[Ints]
-    assert_frame_equal(pl.DataFrame(collected), pl.DataFrame({"a": [1, 2]}))
-
-
-def test_lazyframe_coerce_rejects_lost_values_when_collected() -> None:
-    coerced = LazyFrame[Ints].coerce(pl.LazyFrame({"a": [1.0, 1.5]}))
-
-    with pytest.raises(ValidationError, match="cannot coerce Float64 to int"):
-        coerced.collect()
-
-
-def test_lazyframe_coerce_rejects_lost_values_after_further_operations() -> None:
-    plain = LazyFrame[Ints].coerce(pl.LazyFrame({"a": [1.0, 1.5]})).filter(pl.col("a") > 0)
-
-    with pytest.raises(ValidationError, match="cannot coerce Float64 to int"):
-        plain.collect()

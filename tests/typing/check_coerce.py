@@ -21,4 +21,3 @@ class UserFrame(pv_pd.DataFrame[User]):
 assert_type(pv_pd.DataFrame[User].coerce(pd.DataFrame()), pv_pd.DataFrame[User])
 assert_type(UserFrame.coerce(pd.DataFrame()), UserFrame)
 assert_type(pv_pl.DataFrame[User].coerce(pl.DataFrame()), pv_pl.DataFrame[User])
-assert_type(pv_pl.LazyFrame[User].coerce(pl.LazyFrame()), pv_pl.LazyFrame[User])

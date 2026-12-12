@@ -87,6 +87,34 @@ def test_coerce_gives_an_all_null_optional_column_the_nullable_dtype() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("schema", "dtype"),
+    [(Ints, "int64"), (OptionalInts, "Int64"), (Bools, "bool"), (Datetimes, "datetime64[ns]")],
+)
+def test_coerce_gives_an_empty_object_column_the_dtype_of_the_type(
+    schema: type, dtype: str
+) -> None:
+    # pandas gives a column without values object, as there is nothing to infer from
+    coerced = DataFrame[schema].coerce(pd.DataFrame({"a": pd.Series([], dtype=object)}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced),
+        pd.DataFrame({"a": pd.Series([], dtype=dtype)}),
+        check_index_type=False,
+    )
+
+
+def test_coerce_keeps_pandas_na_of_an_optional_int_object_column() -> None:
+    # Int64 columns turned into object hold pd.NA rather than None
+    coerced = DataFrame[OptionalInts].coerce(
+        pd.DataFrame({"a": pd.Series([1, pd.NA], dtype=object)})
+    )
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([1, None], dtype="Int64")})
+    )
+
+
 def test_coerce_leaves_nulls_of_a_non_optional_column_to_validation() -> None:
     with pytest.raises(ValidationError, match="is non-optional but contains null values"):
         DataFrame[Ints].coerce(pd.DataFrame({"a": [1.0, None]}))

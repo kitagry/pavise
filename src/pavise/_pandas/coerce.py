@@ -63,12 +63,14 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
     checker = TYPE_CHECKERS[base_type]
     if checker.dtype(series):
         return None
-    if series.isna().any():
-        if not column.nullable:
-            # Converting cannot make it valid; validation tells that it holds nulls.
-            return None
-        if _is_untyped_all_null(series):
-            return series.astype(NULLABLE_TYPE_TO_DTYPE[base_type])
+    if not column.nullable and series.isna().any():
+        # Converting cannot make it valid; validation tells that it holds nulls.
+        return None
+    if _is_untyped_all_null(series):
+        # No values to lose: the column is empty or all null, so pandas gave it a fallback dtype
+        return series.astype(
+            (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
+        )
 
     inferred = _inferred(series)
     if base_type in (int, float, bool):
@@ -83,12 +85,20 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
 def _inferred(series: pd.Series) -> pd.Series:
     """The column in the dtype its values infer to, if it holds Python objects or categories."""
     if series.dtype == object or isinstance(series.dtype, pd.CategoricalDtype):
-        inferred = series.astype(object).infer_objects()
+        inferred = _objects(series).infer_objects()
         # infer_objects keeps bools with nulls as objects, while boolean holds them.
         if inferred.dtype == object and pd.api.types.infer_dtype(inferred) == "boolean":
             return inferred.astype("boolean")
         return inferred
     return series
+
+
+def _objects(series: pd.Series) -> pd.Series:
+    """The column as Python objects, with None for its nulls."""
+    objects = series.astype(object)
+    # pd.NA, as in an Int64 column turned into objects, keeps infer_objects from inferring the
+    # dtype and raises when compared, while None does neither.
+    return objects.where(objects.notna(), None)
 
 
 def _coerce_to_extension_dtype(
@@ -144,7 +154,7 @@ def _coerce_number(
         # infer_objects gives ints with nulls float64, which rounds those beyond 2**53, so
         # compare with the Python objects as given.
         # to_numpy(dtype=object) of a categorical goes through float64 as well.
-        lost |= converted.astype(object) != original.astype(object).to_numpy()
+        lost |= converted.astype(object) != _objects(original).to_numpy()
     _raise_if_lost(original, lost & ~na, type_name)
     result = pd.Series(converted, index=series.index, name=series.name).astype(target)
     return result.mask(na) if na.any() else result
