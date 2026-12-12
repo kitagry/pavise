@@ -1,5 +1,7 @@
 """Tests for LazyFrame[Schema] support."""
 
+import copy
+from collections.abc import Callable
 from typing import Literal, Protocol
 
 import pytest
@@ -7,6 +9,7 @@ import pytest
 pytest.importorskip("polars")
 
 import polars as pl
+from polars.testing import assert_frame_equal
 
 from pavise.exceptions import ValidationError
 from pavise.polars import DataFrame, LazyFrame
@@ -81,6 +84,64 @@ class TestLazyFrameCollect:
         # But collect() fails because value validation happens
         with pytest.raises(ValidationError, match="status"):
             typed_lf.collect()
+
+
+class TestLazyFrameCopy:
+    """Tests for copying a LazyFrame, which polars does without calling __init__"""
+
+    @pytest.mark.parametrize("frame_class", [LazyFrame[SimpleSchema], LazyFrame])
+    @pytest.mark.parametrize(
+        "copy_frame",
+        [
+            pytest.param(lambda lf: lf.clone(), id="clone"),
+            pytest.param(copy.copy, id="copy"),
+            pytest.param(copy.deepcopy, id="deepcopy"),
+        ],
+    )
+    def test_copy_keeps_class_and_data(
+        self,
+        frame_class: type[LazyFrame[SimpleSchema]],
+        copy_frame: Callable[[pl.LazyFrame], pl.LazyFrame],
+    ):
+        """A copy is an instance of the same class with the same data"""
+        lf = frame_class(pl.LazyFrame({"a": [1, 2, 3]}))
+
+        result = copy_frame(lf)
+
+        assert type(result) is frame_class
+        assert_frame_equal(result.collect(), pl.DataFrame({"a": [1, 2, 3]}))
+
+
+class TestLazyFrameQuery:
+    """Tests for methods that build a new query, which can change the columns"""
+
+    @pytest.mark.parametrize("frame_class", [LazyFrame[SimpleSchema], LazyFrame])
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            pytest.param(lambda lf: lf.select("a"), {"a": [1, 2, 3]}, id="select"),
+            pytest.param(lambda lf: lf.filter(pl.col("a") > 1), {"a": [2, 3]}, id="filter"),
+            pytest.param(
+                lambda lf: lf.with_columns(pl.col("a").cast(pl.String)),
+                {"a": ["1", "2", "3"]},
+                id="with_columns",
+            ),
+            pytest.param(lambda lf: lf.rename({"a": "b"}), {"b": [1, 2, 3]}, id="rename"),
+        ],
+    )
+    def test_query_returns_plain_lazyframe(
+        self,
+        frame_class: type[LazyFrame[SimpleSchema]],
+        query: Callable[[pl.LazyFrame], pl.LazyFrame],
+        expected: dict[str, list[object]],
+    ):
+        """The result is a plain pl.LazyFrame, which collect() does not validate"""
+        lf = frame_class(pl.LazyFrame({"a": [1, 2, 3]}))
+
+        result = query(lf)
+
+        assert type(result) is pl.LazyFrame
+        assert_frame_equal(result.collect(), pl.DataFrame(expected))
 
 
 class TestLazyFrameMakeEmpty:
