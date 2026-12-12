@@ -206,6 +206,51 @@ Its ``fetch_blocking()`` and ``fetch()`` validate the result and return ``DataFr
    query = lf.collect(background=True)
    df = query.fetch_blocking()  # Raises ValidationError if the result is invalid
 
+Other Ways to Collect
+~~~~~~~~~~~~~~~~~~~~~
+
+``collect_async()`` and ``profile()`` validate the result in the same way as ``collect()``,
+and take the same arguments as their polars counterparts.
+
+- ``collect_async()`` returns an awaitable of ``DataFrame[Schema]``. The result is validated
+  when it is awaited. With ``gevent=True``, it returns a ``GeventDataFrameResult`` whose
+  ``get()`` validates the result.
+- ``profile()`` returns ``(DataFrame[Schema], timings)``. Only the collected DataFrame is
+  validated; the timings DataFrame is returned as polars made it. polars 2.0 removed
+  ``LazyFrame.profile``, so this is only available with polars 1.x.
+
+.. code-block:: python
+
+   import asyncio
+
+   async def main() -> DataFrame[Schema]:
+       return await lf.collect_async()  # Raises ValidationError if the result is invalid
+
+   df = asyncio.run(main())
+
+.. example-skip
+
+.. code-block:: python
+
+   df, timings = lf.profile()  # polars 1.x only
+
+To collect several LazyFrames at the same time, use ``pavise.polars.collect_all`` and
+``collect_all_async`` instead of ``pl.collect_all`` and ``pl.collect_all_async``. They take
+the same arguments as the polars functions, and validate the result of each
+``LazyFrame[Schema]`` input and return it as ``DataFrame[Schema]``. Results of other
+LazyFrames are returned as they are. With ``lazy=True``, the LazyFrame polars returns is
+returned without validation. The return type is ``list[pl.DataFrame]``, since the inputs can
+have different schemas, so a type checker sees each result as ``pl.DataFrame``.
+
+``pl.collect_all`` and ``pl.collect_all_async`` themselves do not validate the results.
+
+.. code-block:: python
+
+   from pavise.polars import collect_all
+
+   # At runtime, df is a DataFrame[Schema] and other is a pl.DataFrame
+   df, other = collect_all([lf, pl.LazyFrame({"b": [1]})])
+
 .. _polars-lazyframe-coerce:
 
 Coercing LazyFrames

@@ -1,5 +1,7 @@
 """Polars backend for type-parameterized DataFrame with Protocol-based schema validation."""
 
+from collections.abc import Awaitable, Callable, Generator, Iterable
+from functools import partial
 from typing import Any, Generic, Literal, Self, TypeVar, overload
 
 try:
@@ -17,9 +19,18 @@ from pavise._polars.validation import validate_dataframe, validate_lazyframe_sch
 from pavise._subscript import once_per_schema, reduce_by_schema
 from pavise.types import NotRequiredColumn
 
-__all__ = ["DataFrame", "InProcessQuery", "LazyFrame", "NotRequiredColumn"]
+__all__ = [
+    "DataFrame",
+    "GeventDataFrameResult",
+    "InProcessQuery",
+    "LazyFrame",
+    "NotRequiredColumn",
+    "collect_all",
+    "collect_all_async",
+]
 
 SchemaT_co = TypeVar("SchemaT_co", covariant=True)
+T = TypeVar("T")
 
 
 def _build_empty_columns(schema: type) -> dict[str, pl.Series]:
@@ -175,6 +186,55 @@ class InProcessQuery(Generic[SchemaT_co]):
         return _validated_dataframe(self._query.fetch_blocking(), self._schema)
 
 
+class _ValidatedAwaitable(Awaitable[T]):
+    # A class rather than a coroutine, so that a result nobody awaits does not warn,
+    # like the awaitable polars returns
+    def __init__(self, result: Awaitable[Any], validate: Callable[[Any], T]):
+        self._result = result
+        self._validate = validate
+
+    def __await__(self) -> Generator[Any, None, T]:
+        collected = yield from self._result.__await__()
+        return self._validate(collected)
+
+
+class GeventDataFrameResult(Generic[T]):
+    """
+    The result of LazyFrame.collect_async(gevent=True) and collect_all_async(gevent=True).
+
+    It wraps the result polars returns and validates the collected data against the
+    schema when it is taken with get().
+    """
+
+    def __init__(self, result: Any, validate: Callable[[Any], T]):
+        self._result = result
+        self._validate = validate
+
+    def get(self, block: bool = True, timeout: float | None = None) -> T:
+        """
+        Get the collected data.
+
+        Args:
+            block: If True, wait until the data is collected
+            timeout: Seconds to wait when block is True
+
+        Returns:
+            The collected data with all validators applied
+
+        Raises:
+            ValidationError: If the result fails validation
+        """
+        return self._validate(self._result.get(block=block, timeout=timeout))
+
+
+def _validated_async(
+    result: Any, gevent: bool, validate: Callable[[Any], T]
+) -> Awaitable[T] | GeventDataFrameResult[T]:
+    if gevent:
+        return GeventDataFrameResult(result, validate)
+    return _ValidatedAwaitable(result, validate)
+
+
 class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
     """
     Type-parameterized LazyFrame with runtime schema validation for Polars.
@@ -253,6 +313,55 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
             return InProcessQuery(query, self._schema)
         return _validated_dataframe(pl.LazyFrame.collect(self, **kwargs), self._schema)
 
+    @overload
+    def collect_async(
+        self, *, gevent: Literal[False] = False, **kwargs: Any
+    ) -> "Awaitable[DataFrame[SchemaT_co]]": ...
+
+    @overload
+    def collect_async(
+        self, *, gevent: Literal[True], **kwargs: Any
+    ) -> "GeventDataFrameResult[DataFrame[SchemaT_co]]": ...
+
+    def collect_async(
+        self, *, gevent: bool = False, **kwargs: Any
+    ) -> "Awaitable[DataFrame[SchemaT_co]] | GeventDataFrameResult[DataFrame[SchemaT_co]]":
+        """
+        Collect LazyFrame asynchronously in a thread pool, with full validation.
+
+        Args:
+            gevent: If True, return a GeventDataFrameResult instead of an awaitable
+            **kwargs: Other arguments of pl.LazyFrame.collect_async, such as engine
+
+        Returns:
+            An awaitable of DataFrame[Schema], or GeventDataFrameResult[DataFrame[Schema]]
+            if gevent is True. The result is validated when it is awaited or taken with get().
+        """
+        return _validated_async(
+            pl.LazyFrame.collect_async(self, gevent=gevent, **kwargs),
+            gevent,
+            partial(_validated_dataframe, schema=self._schema),
+        )
+
+    # Defined only when polars has it, so that LazyFrame[S] has no profile on polars 2.0
+    # either, instead of one that fails with a confusing AttributeError
+    if hasattr(pl.LazyFrame, "profile"):
+
+        def profile(self, **kwargs: Any) -> "tuple[DataFrame[SchemaT_co], pl.DataFrame]":
+            """
+            Collect LazyFrame with full validation, and time each node of the query.
+
+            Only polars < 2.0 has pl.LazyFrame.profile.
+
+            Args:
+                **kwargs: Arguments of pl.LazyFrame.profile
+
+            Returns:
+                DataFrame[Schema] with all validators applied, and the timings DataFrame
+            """
+            df, timings = pl.LazyFrame.profile(self, **kwargs)  # type: ignore[attr-defined]
+            return _validated_dataframe(df, self._schema), timings
+
     @classmethod
     def make_empty(cls) -> "LazyFrame[SchemaT_co]":
         """
@@ -265,3 +374,100 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
             return cls(pl.LazyFrame({}))
 
         return cls(pl.DataFrame(_build_empty_columns(cls._schema)).lazy())
+
+
+def _collected_validator(
+    lazy_frames: list[pl.LazyFrame],
+) -> Callable[[list[pl.DataFrame]], list[pl.DataFrame]]:
+    # Keep only the schemas, not the LazyFrames, so that a pending async result does
+    # not keep the inputs' data alive
+    validators: list[Callable[[pl.DataFrame], pl.DataFrame] | None] = [
+        partial(_validated_dataframe, schema=lf._schema) if isinstance(lf, LazyFrame) else None
+        for lf in lazy_frames
+    ]
+
+    def validate(dfs: list[pl.DataFrame]) -> list[pl.DataFrame]:
+        return [
+            df if validator is None else validator(df)
+            for validator, df in zip(validators, dfs, strict=True)
+        ]
+
+    return validate
+
+
+@overload
+def collect_all(
+    lazy_frames: Iterable[pl.LazyFrame], *, lazy: Literal[False] = False, **kwargs: Any
+) -> list[pl.DataFrame]: ...
+
+
+@overload
+def collect_all(
+    lazy_frames: Iterable[pl.LazyFrame], *, lazy: Literal[True], **kwargs: Any
+) -> pl.LazyFrame: ...
+
+
+def collect_all(
+    lazy_frames: Iterable[pl.LazyFrame], **kwargs: Any
+) -> list[pl.DataFrame] | pl.LazyFrame:
+    """
+    Collect multiple LazyFrames at the same time, like pl.collect_all, with full validation.
+
+    The results of LazyFrame[Schema] inputs are validated and returned as
+    DataFrame[Schema]. The results of other LazyFrames are returned as they are.
+
+    Args:
+        lazy_frames: LazyFrames to collect
+        **kwargs: Arguments of pl.collect_all, such as engine and optimizations
+
+    Returns:
+        The collected DataFrames in the order of lazy_frames, or the LazyFrame
+        pl.collect_all returns if lazy is True, which is not validated
+
+    Raises:
+        ValidationError: If a result fails validation
+    """
+    lazy_frames = list(lazy_frames)
+    result = pl.collect_all(lazy_frames, **kwargs)
+    if isinstance(result, pl.LazyFrame):
+        return result
+    return _collected_validator(lazy_frames)(result)
+
+
+@overload
+def collect_all_async(
+    lazy_frames: Iterable[pl.LazyFrame], *, gevent: Literal[False] = False, **kwargs: Any
+) -> Awaitable[list[pl.DataFrame]]: ...
+
+
+@overload
+def collect_all_async(
+    lazy_frames: Iterable[pl.LazyFrame], *, gevent: Literal[True], **kwargs: Any
+) -> GeventDataFrameResult[list[pl.DataFrame]]: ...
+
+
+def collect_all_async(
+    lazy_frames: Iterable[pl.LazyFrame], *, gevent: bool = False, **kwargs: Any
+) -> Awaitable[list[pl.DataFrame]] | GeventDataFrameResult[list[pl.DataFrame]]:
+    """
+    Collect multiple LazyFrames asynchronously in a thread pool, with full validation.
+
+    The results of LazyFrame[Schema] inputs are validated and returned as
+    DataFrame[Schema]. The results of other LazyFrames are returned as they are.
+
+    Args:
+        lazy_frames: LazyFrames to collect
+        gevent: If True, return a GeventDataFrameResult instead of an awaitable
+        **kwargs: Other arguments of pl.collect_all_async, such as engine
+
+    Returns:
+        An awaitable of the collected DataFrames in the order of lazy_frames, or
+        GeventDataFrameResult if gevent is True. The results are validated when they
+        are awaited or taken with get().
+    """
+    lazy_frames = list(lazy_frames)
+    return _validated_async(
+        pl.collect_all_async(lazy_frames, gevent=gevent, **kwargs),
+        gevent,
+        _collected_validator(lazy_frames),
+    )
