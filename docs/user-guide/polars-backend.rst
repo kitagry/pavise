@@ -234,6 +234,23 @@ and take the same arguments as their polars counterparts.
 
    df, timings = lf.profile()  # polars 1.x only
 
+To collect several LazyFrames at the same time, use ``pavise.polars.collect_all`` and
+``collect_all_async`` instead of ``pl.collect_all`` and ``pl.collect_all_async``. They take
+the same arguments as the polars functions, and validate the result of each
+``LazyFrame[Schema]`` input and return it as ``DataFrame[Schema]``. Results of other
+LazyFrames are returned as they are. With ``lazy=True``, the LazyFrame polars returns is
+returned without validation. The return type is ``list[pl.DataFrame]``, since the inputs can
+have different schemas, so a type checker sees each result as ``pl.DataFrame``.
+
+``pl.collect_all`` and ``pl.collect_all_async`` themselves do not validate the results.
+
+.. code-block:: python
+
+   from pavise.polars import collect_all
+
+   # At runtime, df is a DataFrame[Schema] and other is a pl.DataFrame
+   df, other = collect_all([lf, pl.LazyFrame({"b": [1]})])
+
 .. _polars-lazyframe-coerce:
 
 Coercing LazyFrames

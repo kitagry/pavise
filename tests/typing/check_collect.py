@@ -5,7 +5,14 @@ from typing import Protocol, assert_type
 
 import polars as pl
 
-from pavise.polars import DataFrame, GeventDataFrameResult, InProcessQuery, LazyFrame
+from pavise.polars import (
+    DataFrame,
+    GeventDataFrameResult,
+    InProcessQuery,
+    LazyFrame,
+    collect_all,
+    collect_all_async,
+)
 
 
 class User(Protocol):
@@ -27,7 +34,12 @@ assert_type(lf.collect_async(), Awaitable[DataFrame[User]])
 assert_type(lf.collect_async(engine="streaming"), Awaitable[DataFrame[User]])
 
 gevent_result = lf.collect_async(gevent=True)
-assert_type(gevent_result, GeventDataFrameResult[User])
+assert_type(gevent_result, GeventDataFrameResult[DataFrame[User]])
 assert_type(gevent_result.get(), DataFrame[User])
 
 assert_type(lf.profile(), tuple[DataFrame[User], pl.DataFrame])
+
+assert_type(collect_all([lf, pl.LazyFrame()]), list[pl.DataFrame])
+assert_type(collect_all([lf], lazy=True), pl.LazyFrame)
+assert_type(collect_all_async([lf]), Awaitable[list[pl.DataFrame]])
+assert_type(collect_all_async([lf], gevent=True), GeventDataFrameResult[list[pl.DataFrame]])
