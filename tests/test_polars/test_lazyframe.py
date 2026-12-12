@@ -1,9 +1,11 @@
 """Tests for LazyFrame[Schema] support."""
 
+import asyncio
 import copy
+import importlib.util
 import inspect
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Protocol
 
 import pytest
@@ -218,6 +220,113 @@ class TestLazyFrameCollectInBackground:
 
         with pytest.raises(pl.exceptions.ComputeError, match="interrupted"):
             query.fetch_blocking()
+
+
+requires_gevent = pytest.mark.skipif(
+    importlib.util.find_spec("gevent") is None, reason="gevent is not installed"
+)
+
+
+class TestLazyFrameCollectAsync:
+    """collect_async() validates the result when it is awaited"""
+
+    def test_await_returns_typed_dataframe(self):
+        lf = LazyFrame[SimpleSchema](pl.LazyFrame({"a": [1, 2]}))
+
+        result = asyncio.run(_await(lambda: lf.collect_async()))
+
+        expected: type = DataFrame[SimpleSchema]
+        assert isinstance(result, expected)
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    def test_await_validates_values(self):
+        lf = LazyFrame[LiteralSchema](pl.LazyFrame({"status": ["invalid_value"], "priority": [1]}))
+
+        with pytest.raises(ValidationError, match="status"):
+            asyncio.run(_await(lambda: lf.collect_async()))
+
+    def test_unparameterized_await_returns_dataframe(self):
+        lf = LazyFrame(pl.LazyFrame({"a": [1, 2]}))
+
+        result = asyncio.run(_await(lambda: lf.collect_async()))
+
+        assert type(result) is DataFrame
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    @requires_streaming_engine
+    def test_await_with_engine_validates_values(self):
+        lf = LazyFrame[LiteralSchema](pl.LazyFrame({"status": ["invalid_value"], "priority": [1]}))
+
+        with pytest.raises(ValidationError, match="status"):
+            asyncio.run(_await(lambda: lf.collect_async(engine="streaming")))
+
+    @requires_gevent
+    def test_gevent_get_returns_typed_dataframe(self):
+        lf = LazyFrame[SimpleSchema](pl.LazyFrame({"a": [1, 2]}))
+
+        result = lf.collect_async(gevent=True).get()
+
+        expected: type = DataFrame[SimpleSchema]
+        assert isinstance(result, expected)
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    @requires_gevent
+    def test_gevent_get_validates_values(self):
+        lf = LazyFrame[LiteralSchema](pl.LazyFrame({"status": ["invalid_value"], "priority": [1]}))
+
+        with pytest.raises(ValidationError, match="status"):
+            lf.collect_async(gevent=True).get()
+
+
+async def _await(start: Callable[[], Awaitable[DataFrame[Any]]]) -> DataFrame[Any]:
+    # polars binds the result to the event loop running when collect_async() is called
+    return await start()
+
+
+def _with_a_node(lf: pl.LazyFrame) -> pl.LazyFrame:
+    # polars raises "no data to time" when profiling a query without nodes, and 1.0 drops
+    # a filter in an in-memory frame, so sort it
+    return lf.sort(pl.first())
+
+
+requires_profile = pytest.mark.skipif(
+    not hasattr(pl.LazyFrame, "profile"), reason="polars 2.0 removed LazyFrame.profile"
+)
+
+
+@requires_profile
+class TestLazyFrameProfile:
+    """profile() validates the collected DataFrame and leaves the timings as they are"""
+
+    def test_profile_returns_typed_dataframe_and_timings(self):
+        lf = LazyFrame[SimpleSchema](_with_a_node(pl.LazyFrame({"a": [1, 2]})))
+
+        result, timings = lf.profile()
+
+        expected: type = DataFrame[SimpleSchema]
+        assert isinstance(result, expected)
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+        assert type(timings) is pl.DataFrame
+        assert timings.columns == ["node", "start", "end"]
+
+    def test_profile_validates_values(self):
+        lf = LazyFrame[LiteralSchema](
+            _with_a_node(pl.LazyFrame({"status": ["invalid_value"], "priority": [1]}))
+        )
+
+        with pytest.raises(ValidationError, match="status"):
+            lf.profile()
+
+    def test_unparameterized_profile_returns_dataframe(self):
+        result, _ = LazyFrame(_with_a_node(pl.LazyFrame({"a": [1, 2]}))).profile()
+
+        assert type(result) is DataFrame
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+
+@pytest.mark.skipif(hasattr(pl.LazyFrame, "profile"), reason="this polars has LazyFrame.profile")
+def test_no_profile_when_polars_has_none():
+    assert not hasattr(LazyFrame[SimpleSchema], "profile")
 
 
 class TestLazyFrameCopy:

@@ -53,6 +53,7 @@ dev = [
     "pyarrow>=10.0.0",
     "hypothesis>=6.70.0",
     "numpy>=1.23.2",
+    "gevent>=24.2.1",
     "sphinx>=5.0.0",
     "sphinx-rtd-theme>=1.0.0",
 ]
