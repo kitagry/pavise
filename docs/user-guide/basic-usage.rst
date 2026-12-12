@@ -343,6 +343,69 @@ polars-specific data types can be used directly:
        category: pl.Categorical
        value: pl.Int64
 
+Coercing to the Schema's Types
+------------------------------
+
+``DataFrame[Schema](df)`` only checks the types. When a column holds the right values in
+another dtype, such as whole numbers stored as float64 after a ``merge`` and ``fillna``,
+``DataFrame[Schema].coerce(df)`` converts it to the schema's type and then validates the
+result as usual:
+
+.. code-block:: python
+
+   from typing import Optional, Protocol
+
+   import pandas as pd
+   from pavise.pandas import DataFrame
+
+   class Schema(Protocol):
+       a: int
+       b: Optional[int]
+
+   coerced = DataFrame[Schema].coerce(pd.DataFrame({"a": [1.0, 2.0], "b": [1.0, None]}))
+   print(coerced.dtypes.to_dict())
+
+.. example-output
+
+.. code-block:: text
+
+   {'a': dtype('int64'), 'b': Int64Dtype()}
+
+Only conversions that keep every value are made. A column is converted only if
+converting it back gives the same values, so ``1.5`` is not turned into ``1``:
+
+.. example-raises: ValidationError
+
+.. code-block:: python
+
+   DataFrame[Schema].coerce(pd.DataFrame({"a": [1.0, 1.5], "b": [1.0, 2.0]}))
+
+.. example-output
+
+.. code-block:: text
+
+   ValidationError: Column 'a': cannot coerce float64 to int without losing values
+
+   Sample invalid values (showing first 1 of 1):
+     Row 1: 1.5
+
+* Numbers and bools are converted into each other (bools only from 0 and 1), Python
+  objects (an ``object`` column) into the dtype of their type, and, with polars, dates and
+  timezone-naive datetimes into each other (datetimes into dates only at midnight) and
+  categoricals into ``str``. An annotated dtype such as ``pd.DatetimeTZDtype("ns", "UTC")``
+  or ``pl.Datetime("us", "UTC")`` is converted to from another time zone, but a date or
+  timezone-naive column is not, since that would assume a time zone.
+* Strings are not parsed into numbers or dates; such columns fail validation as before.
+* ``Optional[...]`` columns keep their nulls. With pandas, ``Optional[int]`` becomes
+  ``Int64`` and ``Optional[bool]`` becomes ``boolean``. A non-optional column holding nulls
+  is not converted, so validation reports the nulls.
+* Columns that already have the schema's type, union and nested columns, and the index are
+  left as they are. The given DataFrame is not modified.
+* ``coerce`` takes ``strict=`` like the constructor.
+
+``pavise.polars.DataFrame`` has the same method. ``LazyFrame`` has none; collect it
+first, see :ref:`polars-lazyframe-coerce`.
+
 Creating Empty DataFrames
 --------------------------
 

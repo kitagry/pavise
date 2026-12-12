@@ -4,6 +4,7 @@ from typing import (
     Any,
     Generic,
     Literal,
+    Self,
     TypeVar,
     get_args,
     get_origin,
@@ -11,6 +12,7 @@ from typing import (
 
 import pandas as pd
 
+from pavise._pandas.coerce import coerce_dataframe
 from pavise._pandas.validation import INDEX_COLUMN_NAME, validate_dataframe
 from pavise._subscript import once_per_schema, reduce_by_schema
 from pavise.types import NotRequiredColumn
@@ -94,6 +96,26 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
         return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
+
+    @classmethod
+    def coerce(cls, data: pd.DataFrame, *, strict: bool = False) -> Self:
+        """
+        Convert the columns to the schema's types, then validate the result.
+
+        Only conversions that keep every value are made: a float column becomes int only
+        if all its values are whole numbers. Columns that already have the schema's types
+        are left as they are, and ``data`` is not modified.
+
+        Args:
+            data: DataFrame to convert and validate
+            strict: If True, raise error on extra columns not in schema
+
+        Raises:
+            ValidationError: If a conversion would change a value, or validation fails
+        """
+        if cls._schema is not None:
+            data = coerce_dataframe(data, cls._schema)
+        return cls(data, strict=strict)
 
     @classmethod
     def make_empty(cls) -> "DataFrame[SchemaT_co]":

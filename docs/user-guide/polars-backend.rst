@@ -184,6 +184,21 @@ LazyFrame validation happens in two stages:
    # Range validation fails on collect()
    df = validated_lf.collect()  # Raises ValidationError: age out of range
 
+.. _polars-lazyframe-coerce:
+
+Coercing LazyFrames
+~~~~~~~~~~~~~~~~~~~
+
+``LazyFrame`` has no ``coerce``. Collect it first and coerce the DataFrame:
+
+.. code-block:: python
+
+   class Schema(Protocol):
+       a: int
+
+   lf = pl.LazyFrame({"a": [1.0, 2.0]})
+   df = DataFrame[Schema].coerce(lf.collect())
+
 Creating Empty LazyFrames
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
