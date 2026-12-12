@@ -184,6 +184,28 @@ LazyFrame validation happens in two stages:
    # Range validation fails on collect()
    df = validated_lf.collect()  # Raises ValidationError: age out of range
 
+Passing Options to collect()
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``collect()`` takes the same arguments as ``pl.LazyFrame.collect``, such as ``engine`` and
+``optimizations``, and passes them to polars. The result is validated in the same way.
+
+With ``background=True``, ``collect()`` returns an ``InProcessQuery`` instead of a DataFrame.
+Its ``fetch_blocking()`` and ``fetch()`` validate the result and return ``DataFrame[Schema]``
+(``fetch()`` returns ``None`` while the query is running), and ``cancel()`` cancels the query.
+
+.. code-block:: python
+
+   class Schema(Protocol):
+       a: int
+
+   lf = LazyFrame[Schema](pl.LazyFrame({"a": [1, 2]}))
+
+   df = lf.collect(engine="streaming")
+
+   query = lf.collect(background=True)
+   df = query.fetch_blocking()  # Raises ValidationError if the result is invalid
+
 .. _polars-lazyframe-coerce:
 
 Coercing LazyFrames

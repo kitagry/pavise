@@ -1,8 +1,10 @@
 """Tests for LazyFrame[Schema] support."""
 
 import copy
+import inspect
+import time
 from collections.abc import Callable
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import pytest
 
@@ -12,7 +14,7 @@ import polars as pl
 from polars.testing import assert_frame_equal
 
 from pavise.exceptions import ValidationError
-from pavise.polars import DataFrame, LazyFrame
+from pavise.polars import DataFrame, InProcessQuery, LazyFrame
 
 
 class SimpleSchema(Protocol):
@@ -84,6 +86,138 @@ class TestLazyFrameCollect:
         # But collect() fails because value validation happens
         with pytest.raises(ValidationError, match="status"):
             typed_lf.collect()
+
+
+def _supports_streaming_engine() -> bool:
+    # polars 1.0 ignores unknown keyword arguments of collect(), so it would accept engine too
+    if "engine" not in inspect.signature(pl.LazyFrame.collect).parameters:
+        return False
+    try:
+        pl.LazyFrame({"a": [1]}).collect(engine="streaming")
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+# polars < 1.25 has no streaming engine, and polars < 1.30 has no QueryOptFlags
+requires_streaming_engine = pytest.mark.skipif(
+    not _supports_streaming_engine(), reason="this polars has no streaming engine"
+)
+requires_query_opt_flags = pytest.mark.skipif(
+    not hasattr(pl, "QueryOptFlags"), reason="this polars has no QueryOptFlags"
+)
+
+
+class TestLazyFrameCollectArguments:
+    """collect() passes the arguments of pl.LazyFrame.collect to polars"""
+
+    @requires_streaming_engine
+    def test_collect_with_engine_returns_typed_dataframe(self):
+        lf = LazyFrame[SimpleSchema](pl.LazyFrame({"a": [1, 2]}))
+
+        result = lf.collect(engine="streaming")
+
+        expected: type = DataFrame[SimpleSchema]
+        assert isinstance(result, expected)
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    @requires_streaming_engine
+    def test_collect_with_engine_validates_values(self):
+        lf = LazyFrame[LiteralSchema](pl.LazyFrame({"status": ["invalid_value"], "priority": [1]}))
+
+        with pytest.raises(ValidationError, match="status"):
+            lf.collect(engine="streaming")
+
+    @requires_streaming_engine
+    def test_unparameterized_collect_with_engine_returns_dataframe(self):
+        result = LazyFrame(pl.LazyFrame({"a": [1, 2]})).collect(engine="streaming")
+
+        assert type(result) is DataFrame
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    @requires_streaming_engine
+    @pytest.mark.parametrize("frame_class", [LazyFrame[SimpleSchema], LazyFrame])
+    def test_collect_passes_engine_to_polars(self, frame_class: type[LazyFrame[SimpleSchema]]):
+        lf = frame_class(pl.LazyFrame({"a": [1]}))
+
+        with pytest.raises(ValueError, match="engine"):
+            lf.collect(engine="not-an-engine")
+
+    @requires_query_opt_flags
+    @pytest.mark.parametrize("frame_class", [LazyFrame[SimpleSchema], LazyFrame])
+    def test_collect_with_optimizations_returns_dataframe(
+        self, frame_class: type[LazyFrame[SimpleSchema]]
+    ):
+        lf = frame_class(pl.LazyFrame({"a": [1, 2]}))
+
+        result = lf.collect(optimizations=pl.QueryOptFlags.none())
+
+        assert isinstance(result, DataFrame)
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+
+def _fetch_until_done(query: InProcessQuery[Any]) -> DataFrame[Any]:
+    deadline = time.monotonic() + 10
+    while (result := query.fetch()) is None:
+        assert time.monotonic() < deadline, "the background query did not finish"
+        time.sleep(0.01)
+    return result
+
+
+class TestLazyFrameCollectInBackground:
+    """collect(background=True) validates the result when it is fetched"""
+
+    def test_fetch_blocking_returns_typed_dataframe(self):
+        query = LazyFrame[SimpleSchema](pl.LazyFrame({"a": [1, 2]})).collect(background=True)
+
+        result = query.fetch_blocking()
+
+        expected: type = DataFrame[SimpleSchema]
+        assert isinstance(result, expected)
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    def test_fetch_blocking_validates_values(self):
+        lf = LazyFrame[LiteralSchema](pl.LazyFrame({"status": ["invalid_value"], "priority": [1]}))
+        query = lf.collect(background=True)
+
+        with pytest.raises(ValidationError, match="status"):
+            query.fetch_blocking()
+
+    def test_fetch_returns_typed_dataframe_when_done(self):
+        query = LazyFrame[SimpleSchema](pl.LazyFrame({"a": [1, 2]})).collect(background=True)
+
+        result = _fetch_until_done(query)
+
+        expected: type = DataFrame[SimpleSchema]
+        assert isinstance(result, expected)
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    def test_fetch_validates_values(self):
+        lf = LazyFrame[LiteralSchema](pl.LazyFrame({"status": ["invalid_value"], "priority": [1]}))
+        query = lf.collect(background=True)
+
+        with pytest.raises(ValidationError, match="status"):
+            _fetch_until_done(query)
+
+    def test_unparameterized_fetch_blocking_returns_dataframe(self):
+        query = LazyFrame(pl.LazyFrame({"a": [1, 2]})).collect(background=True)
+
+        result = query.fetch_blocking()
+
+        assert type(result) is DataFrame
+        assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
+
+    def test_cancel_interrupts_the_query(self):
+        # A cross join of 9 billion rows, so the query is still running when it is cancelled
+        slow = pl.LazyFrame({"a": range(3_000_000)}).join(
+            pl.LazyFrame({"b": range(3_000)}), how="cross"
+        )
+        query = LazyFrame[SimpleSchema](slow).collect(background=True)
+
+        query.cancel()
+
+        with pytest.raises(pl.exceptions.ComputeError, match="interrupted"):
+            query.fetch_blocking()
 
 
 class TestLazyFrameCopy:

@@ -1,11 +1,13 @@
 """Polars backend for type-parameterized DataFrame with Protocol-based schema validation."""
 
-from typing import Any, Generic, Self, TypeVar
+from typing import Any, Generic, Literal, Self, TypeVar, overload
 
 try:
     import polars as pl
 except ImportError:
     raise ImportError("Polars is not installed. Install it with: pip install pavise[polars]")
+
+from polars.lazyframe.in_process import InProcessQuery as PolarsInProcessQuery
 
 from pavise._annotations import dataframe_columns, parse_annotation
 from pavise._polars.coerce import coerce_dataframe
@@ -15,7 +17,7 @@ from pavise._polars.validation import validate_dataframe, validate_lazyframe_sch
 from pavise._subscript import once_per_schema, reduce_by_schema
 from pavise.types import NotRequiredColumn
 
-__all__ = ["DataFrame", "LazyFrame", "NotRequiredColumn"]
+__all__ = ["DataFrame", "InProcessQuery", "LazyFrame", "NotRequiredColumn"]
 
 SchemaT_co = TypeVar("SchemaT_co", covariant=True)
 
@@ -123,6 +125,56 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         return cls(_build_empty_columns(cls._schema))
 
 
+def _validated_dataframe(df: pl.DataFrame, schema: type | None) -> DataFrame[Any]:
+    if schema is not None:
+        return DataFrame[schema](df)
+    return DataFrame(df)
+
+
+class InProcessQuery(Generic[SchemaT_co]):
+    """
+    A query running in the background, returned by LazyFrame.collect(background=True).
+
+    It wraps polars' InProcessQuery and validates the result against the schema
+    when the result is fetched.
+    """
+
+    def __init__(self, query: PolarsInProcessQuery, schema: type | None):
+        self._query = query
+        self._schema = schema
+
+    def cancel(self) -> None:
+        """Cancel the query at earliest convenience."""
+        self._query.cancel()
+
+    def fetch(self) -> "DataFrame[SchemaT_co] | None":
+        """
+        Fetch the result if the query is done.
+
+        Returns:
+            DataFrame[Schema] with all validators applied, or None if the query is not done
+
+        Raises:
+            ValidationError: If the result fails validation
+        """
+        df = self._query.fetch()
+        if df is None:
+            return None
+        return _validated_dataframe(df, self._schema)
+
+    def fetch_blocking(self) -> "DataFrame[SchemaT_co]":
+        """
+        Wait for the query to finish and fetch the result.
+
+        Returns:
+            DataFrame[Schema] with all validators applied
+
+        Raises:
+            ValidationError: If the result fails validation
+        """
+        return _validated_dataframe(self._query.fetch_blocking(), self._schema)
+
+
 class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
     """
     Type-parameterized LazyFrame with runtime schema validation for Polars.
@@ -171,17 +223,35 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
         cloned._ldf = self._ldf.clone()
         return cloned
 
-    def collect(self) -> "DataFrame[SchemaT_co]":  # type: ignore[override]
+    @overload
+    def collect(
+        self, *, background: Literal[False] = False, **kwargs: Any
+    ) -> "DataFrame[SchemaT_co]": ...
+
+    @overload
+    def collect(
+        self, *, background: Literal[True], **kwargs: Any
+    ) -> "InProcessQuery[SchemaT_co]": ...
+
+    def collect(
+        self, *, background: bool = False, **kwargs: Any
+    ) -> "DataFrame[SchemaT_co] | InProcessQuery[SchemaT_co]":
         """
         Collect LazyFrame into DataFrame with full validation.
 
+        Args:
+            background: If True, run the query in the background and return an
+                InProcessQuery that validates the result when it is fetched
+            **kwargs: Other arguments of pl.LazyFrame.collect, such as engine and optimizations
+
         Returns:
-            DataFrame[Schema] with all validators applied
+            DataFrame[Schema] with all validators applied, or InProcessQuery[Schema]
+            if background is True
         """
-        df = pl.LazyFrame.collect(self)
-        if self._schema is not None:
-            return DataFrame[self._schema](df)
-        return DataFrame(df)
+        if background:
+            query = pl.LazyFrame.collect(self, background=True, **kwargs)
+            return InProcessQuery(query, self._schema)
+        return _validated_dataframe(pl.LazyFrame.collect(self, **kwargs), self._schema)
 
     @classmethod
     def make_empty(cls) -> "LazyFrame[SchemaT_co]":
