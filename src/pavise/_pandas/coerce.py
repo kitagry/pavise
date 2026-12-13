@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from pavise._annotations import SchemaColumn, dataframe_columns, literal_base_type
+from pavise._errors import ErrorCollector
 from pavise._pandas.validation import (
     INDEX_COLUMN_NAME,
     NULLABLE_TYPE_TO_DTYPE,
@@ -19,7 +20,7 @@ from pavise._pandas.validator_impl import get_invalid_samples
 from pavise.exceptions import ValidationError
 
 
-def coerce_dataframe(df: pd.DataFrame, schema: type) -> pd.DataFrame:
+def coerce_dataframe(df: pd.DataFrame, schema: type, errors: ErrorCollector) -> pd.DataFrame:
     """
     Convert the columns that fail the schema's type check to the declared types.
 
@@ -27,7 +28,8 @@ def coerce_dataframe(df: pd.DataFrame, schema: type) -> pd.DataFrame:
     in a way coercion covers, are left for validation to report.
 
     Raises:
-        ValidationError: If converting a column would change some of its values
+        ValidationError: If converting a column would change some of its values, when
+            ``errors`` fails fast; otherwise the error is kept in ``errors``
     """
     converted: dict[str, pd.Series] = {}
     for col_name, column in dataframe_columns(schema).items():
@@ -36,9 +38,10 @@ def coerce_dataframe(df: pd.DataFrame, schema: type) -> pd.DataFrame:
         # Validation reports a duplicated name; there is no single column to convert.
         if len(df.columns.get_indexer_for([col_name])) > 1:
             continue
-        series = _coerce_column(df[col_name], column)  # type: ignore[arg-type]
-        if series is not None:
-            converted[col_name] = series
+        with errors.check(col_name):
+            series = _coerce_column(df[col_name], column)  # type: ignore[arg-type]
+            if series is not None:
+                converted[col_name] = series
     if not converted:
         return df
     # Set the columns one by one rather than through DataFrame.assign, whose keyword

@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from pavise._errors import ErrorCollector
 from pavise._strategies.generate import ColumnValues
 from pavise._strategies.plan import ColumnPlan
 from pavise.validators import Custom, Regex
@@ -201,7 +202,7 @@ def accepted_as_is_pandas(plan: ColumnPlan, values: np.ndarray) -> np.ndarray:
 
     def check(subset: np.ndarray) -> None:
         df = pd.DataFrame({plan.name: _pandas_series(plan, subset, None)})
-        _check_column_type(df, plan.name, column, schema, False)
+        _check_column_type(df, plan.name, column, schema, False, ErrorCollector())
 
     return _accepted_as_is(values, check)
 
@@ -215,7 +216,7 @@ def accepted_as_is_polars(plan: ColumnPlan, values: np.ndarray) -> np.ndarray:
 
     def check(subset: np.ndarray) -> None:
         df = pl.DataFrame([_polars_series(plan, subset, None)])
-        _check_column_type(df, plan.name, column, schema, False, frozenset())
+        _check_column_type(df, plan.name, column, schema, False, frozenset(), ErrorCollector())
 
     return _accepted_as_is(values, check)
 

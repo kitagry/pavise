@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, Self
+from collections.abc import Callable, Sequence
+from typing import Any, Self, cast
 
 
 class PaviseError(Exception):
@@ -105,3 +105,44 @@ class ValidationError(PaviseError):
                 msg += f"\n  {key!r}: rows [{shown}]"
             samples.extend((row, key) for row in rows)
         return cls(msg, invalid_samples=samples)
+
+
+# Named after ExceptionGroup, which it is, rather than with the Error suffix N818 expects
+class ValidationErrorGroup(ExceptionGroup[ValidationError], ValidationError):  # noqa: N818
+    """
+    Raised with every validation failure when validation runs with ``fail_fast=False``.
+
+    It is a ValidationError, so ``except ValidationError`` catches it as before, and an
+    ExceptionGroup of the failures, so ``except* ValidationError`` and ``exceptions`` give
+    them one by one.
+    """
+
+    def __new__(cls, message: str, exceptions: Sequence[ValidationError]) -> Self:
+        return super().__new__(cls, message, exceptions)
+
+    def __init__(self, message: str, exceptions: Sequence[ValidationError]):
+        # ValidationError.__init__ would replace the args ExceptionGroup is pickled with
+        self._base_message = message
+        self.column_name = None
+        self.path = None
+        self.invalid_samples = []
+
+    @classmethod
+    def from_errors(cls, errors: Sequence[ValidationError]) -> Self:
+        """Group the errors under a message listing the first line of each."""
+        noun = "error" if len(errors) == 1 else "errors"
+        lines = [f"{len(errors)} validation {noun}"]
+        lines.extend("  " + str(error).partition("\n")[0] for error in errors)
+        return cls("\n".join(lines), errors)
+
+    @property
+    def exceptions(self) -> tuple[ValidationError, ...]:
+        """The errors, one per failure; pavise never nests a group in another."""
+        return cast(tuple[ValidationError, ...], super().exceptions)
+
+    def __str__(self) -> str:
+        # The message already counts the errors that ExceptionGroup would count again
+        return self.message
+
+    def derive(self, excs: Sequence[ValidationError]) -> Self:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return type(self).from_errors(excs)

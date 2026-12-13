@@ -9,6 +9,7 @@ from typing import Any
 import polars as pl
 
 from pavise._annotations import SchemaColumn, dataframe_columns, literal_base_type
+from pavise._errors import ErrorCollector
 from pavise._polars.dtypes import (
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,
@@ -19,12 +20,13 @@ from pavise._polars.validator_impl import get_invalid_samples
 from pavise.exceptions import ValidationError
 
 
-def coerce_dataframe(df: pl.DataFrame, schema: type) -> pl.DataFrame:
+def coerce_dataframe(df: pl.DataFrame, schema: type, errors: ErrorCollector) -> pl.DataFrame:
     """
     Convert the columns that fail the schema's type check to the declared types.
 
     Raises:
-        ValidationError: If converting a column would change some of its values
+        ValidationError: If converting a column would change some of its values, when
+            ``errors`` fails fast; otherwise the error is kept in ``errors``
     """
     df_schema = df.schema
     converted = []
@@ -33,7 +35,8 @@ def coerce_dataframe(df: pl.DataFrame, schema: type) -> pl.DataFrame:
             continue
         target = _target_dtype(df_schema[col_name], column)
         if target is not None:
-            converted.append(_convert(df.get_column(col_name), *target))
+            with errors.check(col_name):
+                converted.append(_convert(df.get_column(col_name), *target))
     return df.with_columns(converted) if converted else df
 
 

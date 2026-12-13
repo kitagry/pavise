@@ -17,6 +17,7 @@ except ImportError:
     raise ImportError("Polars is not installed. Install it with: pip install pavise[polars]")
 
 from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
+from pavise._errors import ErrorCollector
 from pavise._polars.dtypes import (
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,
@@ -63,7 +64,9 @@ _BATCH_PLANS: weakref.WeakKeyDictionary[type, dict[tuple[Any, ...], _BatchPlan]]
 _MAX_PLANS_PER_SCHEMA = 32
 
 
-def validate_dataframe(df: pl.DataFrame, schema: type, strict: bool = False) -> None:
+def validate_dataframe(
+    df: pl.DataFrame, schema: type, strict: bool = False, errors: ErrorCollector | None = None
+) -> None:
     """
     Validate that a Polars DataFrame conforms to a Protocol schema.
 
@@ -71,11 +74,15 @@ def validate_dataframe(df: pl.DataFrame, schema: type, strict: bool = False) -> 
         df: Polars DataFrame to validate
         schema: Protocol type defining the expected schema
         strict: If True, raise error on extra columns not in schema
+        errors: Errors found so far, such as columns that failed to convert, and whether to
+            fail fast; failing fast without earlier errors if None
 
     Raises:
-        ValueError: If a required column is missing or type is unsupported
-        TypeError: If a column has the wrong type
+        ValidationError: The first error when failing fast
+        ValidationErrorGroup: Every error when not failing fast
     """
+    if errors is None:
+        errors = ErrorCollector()
     expected_cols = dataframe_columns(schema)
     check_key_columns(schema, expected_cols)
     dataframe_checks = get_dataframe_checks(schema)
@@ -84,21 +91,31 @@ def validate_dataframe(df: pl.DataFrame, schema: type, strict: bool = False) -> 
     for col_name, column in expected_cols.items():
         if column.missing_ok and col_name not in df.columns:
             continue
-        _check_column_exists(df, col_name)
-        _check_column_type(df, col_name, column, schema, strict, passed)
+        if col_name in errors.failed_columns:
+            continue
+        with errors.check(col_name):
+            _check_column_exists(df, col_name)
+            _check_column_type(df, col_name, column, schema, strict, passed, errors)
 
     schema_cols = [c for c in expected_cols if c in df.columns]
     if strict:
         extra_cols = set(df.columns) - set(schema_cols)
         if extra_cols:
-            raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
+            with errors.check():
+                raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
 
     for i, check in enumerate(dataframe_checks):
         if isinstance(check, UniqueCheck):
-            if (None, i) not in passed:
-                _run_unique_check(df, check)
-        else:
-            _run_dataframe_check(df, check, schema_cols)
+            # Keys are compared by value, which is only meaningful in columns of their type
+            if (None, i) not in passed and errors.failed_columns.isdisjoint(check.columns):
+                with errors.check():
+                    _run_unique_check(df, check)
+        # A check function may read any column, so it runs only when they all passed
+        elif not errors.failed_columns:
+            with errors.check():
+                _run_dataframe_check(df, check, schema_cols)
+
+    errors.raise_errors()
 
 
 def _batch_passed(df: pl.DataFrame, plan: _BatchPlan) -> frozenset[_CheckKey]:
@@ -299,7 +316,9 @@ def _run_dataframe_check(df: pl.DataFrame, check: DataFrameCheck, schema_cols: l
     raise ValidationError.new_with_samples(None, base_message, samples, total_invalid)
 
 
-def validate_lazyframe_schema(lf: pl.LazyFrame, schema: type, strict: bool = False) -> None:
+def validate_lazyframe_schema(
+    lf: pl.LazyFrame, schema: type, strict: bool = False, errors: ErrorCollector | None = None
+) -> None:
     """
     Validate that a Polars LazyFrame conforms to a Protocol schema.
 
@@ -310,7 +329,10 @@ def validate_lazyframe_schema(lf: pl.LazyFrame, schema: type, strict: bool = Fal
         lf: Polars LazyFrame to validate
         schema: Protocol type defining the expected schema
         strict: If True, raise error on extra columns not in schema
+        errors: Whether to fail fast; failing fast if None
     """
+    if errors is None:
+        errors = ErrorCollector()
     lf_schema = lf.collect_schema()
     expected_cols = dataframe_columns(schema)
     check_key_columns(schema, expected_cols)
@@ -318,15 +340,19 @@ def validate_lazyframe_schema(lf: pl.LazyFrame, schema: type, strict: bool = Fal
     for col_name, column in expected_cols.items():
         if column.missing_ok and col_name not in lf_schema.names():
             continue
-        _check_lazyframe_column_exists(lf_schema, col_name)
-        _check_lazyframe_column_type(lf_schema, col_name, column, schema, strict)
+        with errors.check(col_name):
+            _check_lazyframe_column_exists(lf_schema, col_name)
+            _check_lazyframe_column_type(lf_schema, col_name, column, schema, strict)
 
     if strict:
         schema_cols = set(expected_cols.keys())
         lf_cols = set(lf_schema.names())
         extra_cols = lf_cols - schema_cols
         if extra_cols:
-            raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
+            with errors.check():
+                raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
+
+    errors.raise_errors()
 
 
 def _check_lazyframe_column_exists(lf_schema: pl.Schema, col_name: str) -> None:
@@ -458,6 +484,7 @@ def _check_column_type(
     schema: type,
     strict: bool,
     passed: frozenset[_CheckKey],
+    errors: ErrorCollector,
 ) -> None:
     """Check if a column has the expected type and apply validators, except those in passed."""
     base_type, validators, is_optional = column.base_type, column.validators, column.nullable
@@ -476,7 +503,7 @@ def _check_column_type(
                 f"expected {dtype_name(base_type)}, got {col_dtype}",
                 column_name=col_name,
             )
-        _apply_validators(series, validators, col_name, passed)
+        _apply_validators(series, validators, col_name, passed, errors)
         return
 
     if get_origin(base_type) is Literal:
@@ -495,7 +522,7 @@ def _check_column_type(
                     total_invalid,
                     repr,
                 )
-        _apply_validators(series, validators, col_name, passed)
+        _apply_validators(series, validators, col_name, passed, errors)
         return
 
     # Handle Union types (represented as tuple)
@@ -523,7 +550,7 @@ def _check_column_type(
                 repr,
             )
 
-        _apply_validators(series, validators, col_name, passed)
+        _apply_validators(series, validators, col_name, passed, errors)
         return
 
     if base_type not in TYPE_CHECKERS:
@@ -541,12 +568,17 @@ def _check_column_type(
     if not is_optional and series.null_count() > 0:
         raise ValidationError("is non-optional but contains null values", column_name=col_name)
 
-    _apply_validators(series, validators, col_name, passed)
+    _apply_validators(series, validators, col_name, passed, errors)
 
 
 def _apply_validators(
-    series: pl.Series, validators: tuple[Any, ...], col_name: str, passed: frozenset[_CheckKey]
+    series: pl.Series,
+    validators: tuple[Any, ...],
+    col_name: str,
+    passed: frozenset[_CheckKey],
+    errors: ErrorCollector,
 ) -> None:
     for i, validator in enumerate(validators):
         if (col_name, i) not in passed:
-            apply_validator(series, validator, col_name)
+            with errors.check():
+                apply_validator(series, validator, col_name)
