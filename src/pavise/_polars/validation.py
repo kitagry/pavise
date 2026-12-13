@@ -575,11 +575,14 @@ def _check_column_type(
             if union_type not in TYPE_CHECKERS:
                 raise ValidationError(f"unsupported type: {union_type}", column_name=col_name)
 
+        # Before the types, as for other columns
+        if not is_optional and series.null_count() > 0:
+            raise _null_error(series, col_name)
         # Check if each value matches at least one of the union types
         invalid_mask = _invalid_value_mask(
             series,
             lambda value: any(TYPE_CHECKERS[t].value(value) for t in union_types),
-            null_valid=is_optional,
+            null_valid=True,
         )
         if invalid_mask.any():
             samples, total_invalid = get_invalid_samples(series, invalid_mask)

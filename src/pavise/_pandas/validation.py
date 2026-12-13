@@ -35,6 +35,8 @@ from pavise.exceptions import ValidationError
 
 # Special column name for index validation
 INDEX_COLUMN_NAME = "__index__"
+# How messages name the index, which the backend-independent errors cannot tell from a column
+INDEX_LABEL = "Index"
 
 
 @dataclass
@@ -200,6 +202,7 @@ def validate_dataframe(
                     raise ValidationError(
                         "the index always exists, so it cannot be marked as possibly missing",
                         column_name=col_name,
+                        label=INDEX_LABEL,
                     )
                 _check_index_type(df, column.annotation, errors)
         else:
@@ -488,14 +491,6 @@ def _extract_index_name_type_and_validators(
     return annotation, index_name, validators, is_optional
 
 
-def _index_has_nulls(index: pd.Index) -> bool:
-    # MultiIndex.hasnans raises NotImplementedError, and a scalar index type (such as Any)
-    # can still be checked against a MultiIndex
-    if isinstance(index, pd.MultiIndex):
-        return any(index.get_level_values(i).hasnans for i in range(index.nlevels))
-    return bool(index.hasnans)
-
-
 def _check_index_type(df: pd.DataFrame, expected_type: type, errors: ErrorCollector) -> None:
     """Check if index has the expected type and name."""
     base_type, index_name, validators, is_optional = _extract_index_name_type_and_validators(
@@ -504,33 +499,65 @@ def _check_index_type(df: pd.DataFrame, expected_type: type, errors: ErrorCollec
 
     if get_origin(base_type) is tuple:
         if not (index_name is None or isinstance(index_name, tuple)):
-            raise ValidationError("MultiIndex must have a tuple of names specified in Annotated")
+            raise ValidationError(
+                "MultiIndex must have a tuple of names specified in Annotated",
+                INDEX_COLUMN_NAME,
+                label=INDEX_LABEL,
+            )
         _check_multiindex_type(df, base_type, index_name, validators, is_optional, errors)
-    else:
-        if index_name is not None:
-            if df.index.name != index_name:
-                raise ValidationError(
-                    f"Index name expected '{index_name}', got {df.index.name!r}",
-                    check="index_name",
-                )
+        return
 
-        if base_type not in TYPE_CHECKERS:
-            raise ValidationError(f"unsupported type: {base_type}")
+    if index_name is not None and df.index.name != index_name:
+        raise ValidationError(
+            f"name expected '{index_name}', got {df.index.name!r}",
+            INDEX_COLUMN_NAME,
+            check="index_name",
+            label=INDEX_LABEL,
+        )
+    # Labelled by themselves, so errors report each row by its label as for columns. A
+    # MultiIndex cannot make a Series, and its tuples fail the type check of a single index.
+    values = pd.Series(df.index.to_flat_index(), index=df.index)
+    if not is_optional and isinstance(df.index, pd.MultiIndex):
+        # A tuple holding a null is not null itself, so the levels are looked into
+        nulls = np.zeros(len(df.index), dtype=bool)
+        for level in range(df.index.nlevels):
+            nulls |= df.index.get_level_values(level).isna()
+        if nulls.any():
+            raise _null_error(values.mask(nulls), INDEX_COLUMN_NAME, INDEX_LABEL)
+    _check_index_values(values, base_type, is_optional, validators, errors, INDEX_LABEL)
 
-        # Before the dtype, as for columns: an int index with nulls is float64 or Int64
-        if not is_optional and _index_has_nulls(df.index):
-            raise ValidationError(
-                "Index is non-optional but contains null values", check="nullable"
-            )
 
-        checker = TYPE_CHECKERS[base_type]
-        if not checker.dtype(df.index):
-            raise ValidationError(
-                f"Index expected {base_type.__name__}, got {df.index.dtype}", check="dtype"
-            )
+def _check_index_values(
+    values: pd.Series,
+    base_type: Any,
+    is_optional: bool,
+    validators: list[Any],
+    errors: ErrorCollector,
+    label: str,
+) -> None:
+    """Check the type, nulls and validators of the index or a level of a MultiIndex."""
+    if base_type not in TYPE_CHECKERS:
+        raise ValidationError(f"unsupported type: {base_type}", INDEX_COLUMN_NAME, label=label)
 
-        index_series = pd.Series(df.index)
-        apply_validators(index_series, validators, "Index", base_type, errors)
+    # Before the dtype, as for columns: an int index with nulls is float64 or Int64
+    if not is_optional and values.isna().any():
+        raise _null_error(values, INDEX_COLUMN_NAME, label)
+
+    checker = TYPE_CHECKERS[base_type]
+    if not checker.dtype(values):
+        invalid_mask = _invalid_value_mask(values, checker.value, null_valid=True)
+        samples, total_invalid = get_invalid_samples(values, invalid_mask)
+        raise ValidationError.new_with_samples(
+            INDEX_COLUMN_NAME,
+            f"expected {base_type.__name__}, got {values.dtype}",
+            samples,
+            total_invalid,
+            check="dtype",
+            failures=invalid_values(values, invalid_mask),
+            label=label,
+        )
+
+    apply_validators(values, validators, INDEX_COLUMN_NAME, base_type, errors, label)
 
 
 def _check_multiindex_type(
@@ -546,53 +573,35 @@ def _check_multiindex_type(
 
     if not isinstance(df.index, pd.MultiIndex):
         raise ValidationError(
-            f"Expected MultiIndex with {len(level_types)} levels, got {type(df.index).__name__}",
+            f"expected MultiIndex with {len(level_types)} levels, got {type(df.index).__name__}",
+            INDEX_COLUMN_NAME,
             check="dtype",
+            label=INDEX_LABEL,
         )
 
     if len(df.index.levels) != len(level_types):
         raise ValidationError(
-            f"Expected MultiIndex with {len(level_types)} levels, got {len(df.index.levels)}",
+            f"expected MultiIndex with {len(level_types)} levels, got {len(df.index.levels)}",
+            INDEX_COLUMN_NAME,
             check="dtype",
+            label=INDEX_LABEL,
         )
 
-    if index_names is not None:
-        if tuple(df.index.names) != index_names:
-            raise ValidationError(
-                f"Index names expected {index_names!r}, got {tuple(df.index.names)!r}",
-                check="index_name",
-            )
+    if index_names is not None and tuple(df.index.names) != index_names:
+        raise ValidationError(
+            f"names expected {index_names!r}, got {tuple(df.index.names)!r}",
+            INDEX_COLUMN_NAME,
+            check="index_name",
+            label=INDEX_LABEL,
+        )
 
     for level_idx, level_type in enumerate(level_types):
-        if level_type not in TYPE_CHECKERS:
-            raise ValidationError(f"Unsupported type: {level_type}")
-
-        checker = TYPE_CHECKERS[level_type]
-        level_data = df.index.get_level_values(level_idx)
-
-        if not is_optional and level_data.hasnans:
-            level_name = df.index.names[level_idx]
-            named = "" if level_name is None else f" ({level_name!r})"
-            raise ValidationError(
-                f"Index level {level_idx}{named} is non-optional but contains null values",
-                check="nullable",
-            )
-        if not checker.dtype(level_data):
-            raise ValidationError(
-                f"Index level {level_idx} expected {level_type.__name__}, got {level_data.dtype}",
-                check="dtype",
-            )
-
-    if validators:
-        for level_idx in range(len(level_types)):
-            level_series = pd.Series(df.index.get_level_values(level_idx))
-            apply_validators(
-                level_series,
-                validators,
-                f"Index level {level_idx}",
-                level_types[level_idx],
-                errors,
-            )
+        level_name = df.index.names[level_idx]
+        named = "" if level_name is None else f" ({level_name!r})"
+        values = pd.Series(df.index.get_level_values(level_idx), index=df.index)
+        _check_index_values(
+            values, level_type, is_optional, validators, errors, f"Index level {level_idx}{named}"
+        )
 
 
 def _check_column_exists(df: pd.DataFrame, col_name: str) -> None:
@@ -615,7 +624,7 @@ def _check_column_unique(df: pd.DataFrame, col_name: str) -> None:
         )
 
 
-def _null_error(series: pd.Series, col_name: str) -> ValidationError:
+def _null_error(series: pd.Series, col_name: str, label: str | None = None) -> ValidationError:
     # An Index cannot change, so taking it now keeps the rows as they were
     null_rows = series.index[series.isna().to_numpy()]
     return ValidationError(
@@ -623,6 +632,7 @@ def _null_error(series: pd.Series, col_name: str) -> ValidationError:
         column_name=col_name,
         check="nullable",
         failures=lambda: [(_to_python_scalar(row), None) for row in null_rows],
+        label=label,
     )
 
 
@@ -704,11 +714,14 @@ def _check_column_type(
             if union_type not in TYPE_CHECKERS:
                 raise ValidationError(f"unsupported type: {union_type}", column_name=col_name)
 
+        # Before the types, as for other columns
+        if not is_optional and col_series.isna().any():
+            raise _null_error(col_series, col_name)
         # Check if each value matches at least one of the union types
         invalid_mask = _invalid_value_mask(
             col_series,
             lambda value: any(TYPE_CHECKERS[t].value(value) for t in union_types),
-            null_valid=is_optional,
+            null_valid=True,
         )
         if bool(invalid_mask.any()):
             samples, total_invalid = get_invalid_samples(col_series, invalid_mask)

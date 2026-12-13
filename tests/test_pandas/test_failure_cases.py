@@ -264,3 +264,26 @@ def test_failure_cases_keep_the_values_the_error_was_raised_on():
     df.loc[1, "age"] = 100
 
     assert exc_info.value.failure_cases == [FailureCase("age", None, "Ge(value=0)", 1, -2)]
+
+
+class IntOrStr(Protocol):
+    a: int | str
+
+
+def test_nulls_in_a_non_optional_union_column_are_a_nullable_error():
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[IntOrStr](pd.DataFrame({"a": [1, None, "x", 2.5]}))
+
+    assert str(exc_info.value) == "Column 'a': is non-optional but contains null values"
+    assert exc_info.value.failure_cases == [FailureCase("a", None, "nullable", 1)]
+
+
+class OptionalIntOrStr(Protocol):
+    a: int | str | None
+
+
+def test_nulls_in_an_optional_union_column_pass_and_other_types_fail():
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[OptionalIntOrStr](pd.DataFrame({"a": [1, None, "x", 2.5]}))
+
+    assert exc_info.value.failure_cases == [FailureCase("a", None, "dtype", 3, 2.5)]

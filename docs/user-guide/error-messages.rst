@@ -435,7 +435,8 @@ Output:
 
 Each ``FailureCase`` has:
 
-* ``column``: the column that failed, or ``None`` for a check of the whole DataFrame
+* ``column``: the column that failed (``__index__`` for the index of a pandas DataFrame),
+  or ``None`` for a check of the whole DataFrame
 * ``path``: where inside a List or Struct column the failure is, such as ``tags[]``
 * ``check``: the check that failed. A validator is named as written in the schema, such
   as ``Ge(value=0)`` (a ``Custom`` validator by its message: ``Custom('must be positive')``).
@@ -443,8 +444,7 @@ Each ``FailureCase`` has:
   ``literal``, ``strict`` (the extra column is the ``value``), ``index_name``, ``coerce``,
   ``unique_key('user_id', 'date')``, ``dataframe_check('start_before_end')`` and ``schema``
   (the schema cannot be applied, such as an unsupported type)
-* ``row``: the index label on pandas (the position for a check of the index itself), the
-  row number on polars
+* ``row``: the index label on pandas, the row number on polars
 * ``value``: the value that failed. For a unique key, the key; for a
   ``@dataframe_check``, the row's schema columns as a dict
 

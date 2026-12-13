@@ -235,3 +235,39 @@ def test_nested_literal_failure_cases_hold_the_values_not_allowed():
         FailureCase("levels", "levels[]", "literal", 1, "mid"),
         FailureCase("levels", "levels[]", "literal", 1, "top"),
     ]
+
+
+class IntOrStr(Protocol):
+    a: int | str
+
+
+def test_nulls_in_a_non_optional_union_column_are_a_nullable_error():
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[IntOrStr](pl.DataFrame({"a": pl.Series([1, None, "x", 2.5], dtype=pl.Object)}))
+
+    assert str(exc_info.value) == "Column 'a': is non-optional but contains null values"
+    assert exc_info.value.failure_cases == [FailureCase("a", None, "nullable", 1)]
+
+
+class OptionalIntOrStr(Protocol):
+    a: int | str | None
+
+
+def test_nulls_in_an_optional_union_column_pass_and_other_types_fail():
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[OptionalIntOrStr](
+            pl.DataFrame({"a": pl.Series([1, None, "x", 2.5], dtype=pl.Object)})
+        )
+
+    assert exc_info.value.failure_cases == [FailureCase("a", None, "dtype", 3, 2.5)]
+
+
+class DunderIndexColumn(Protocol):
+    __index__: int
+
+
+def test_a_column_called_index_is_named_as_a_column_on_polars():
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[DunderIndexColumn](pl.DataFrame({"a": [1]}))
+
+    assert str(exc_info.value) == "Column '__index__': missing"

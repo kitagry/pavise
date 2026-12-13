@@ -131,10 +131,10 @@ class StrIndexSchema(Protocol):
         ),
         pytest.param(
             UnionSchema,
-            pd.DataFrame({"v": [1, "a", 2.5, None, True]}),
+            pd.DataFrame({"v": [1, "a", 2.5, True]}),
             "Column 'v': expected int | str, got object\n\n"
-            "Sample invalid values (showing first 2 of 2):\n  Row 2: 2.5\n  Row 3: None",
-            [(2, 2.5), (3, None)],
+            "Sample invalid values (showing first 1 of 1):\n  Row 2: 2.5",
+            [(2, 2.5)],
             id="union-object-mixed",
         ),
         pytest.param(
@@ -253,8 +253,13 @@ def test_valid_dataframe_passes(schema: type, df: pd.DataFrame):
 def test_str_index_with_non_str_value_raises():
     df = pd.DataFrame({"v": [1, 2]}, index=pd.Index(["a", 1], dtype=object))
 
-    with pytest.raises(ValidationError, match="^Index expected str, got object$"):
+    with pytest.raises(ValidationError) as exc_info:
         DataFrame[StrIndexSchema](df)
+
+    assert str(exc_info.value) == (
+        "Index: expected str, got object\n\nSample invalid values (showing first 1 of 1):\n"
+        "  Row 1: 1"
+    )
 
 
 @pytest.mark.parametrize(

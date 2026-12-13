@@ -67,6 +67,7 @@ def apply_validators(
     col_name: str,
     schema_type: Any,
     errors: ErrorCollector,
+    label: str | None = None,
 ) -> None:
     """
     Apply validators to a pandas Series in order, raising for the first one that fails
@@ -80,6 +81,8 @@ def apply_validators(
             the dtype alone does not tell: a ``date`` column may be stored as datetime64
         errors: where to keep the error of each validator that fails, to go on with the
             next one, when not failing fast
+        label: how errors name where the values are, if not as a column (the index or a
+            level of a MultiIndex)
 
     Raises:
         ValidationError: if validation fails
@@ -100,6 +103,7 @@ def apply_validators(
                 violation.format_value,
                 check=check_name(validator),
                 failures=invalid_values(series, violation.mask),
+                label=label,
             )
 
 
@@ -388,6 +392,9 @@ def _to_python_scalar(value: Any) -> Any:
     # .item() on datetime64/timedelta64 can return a bare int (ns unit), losing the meaning
     if isinstance(value, np.generic) and not isinstance(value, (np.datetime64, np.timedelta64)):
         return value.item()
+    # The label of a row in a MultiIndex
+    if type(value) is tuple:
+        return tuple(_to_python_scalar(v) for v in value)
     return value
 
 
