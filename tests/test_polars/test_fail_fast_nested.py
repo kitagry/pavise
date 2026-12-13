@@ -109,6 +109,7 @@ def test_fail_fast_false_skips_validators_above_a_failed_path():
 
 class Inner(TypedDict):
     b: str
+    c: str
 
 
 def test_fail_fast_false_tells_a_column_path_from_a_field_path_of_the_same_name():
@@ -116,7 +117,8 @@ def test_fail_fast_false_tells_a_column_path_from_a_field_path_of_the_same_name(
     schema = type(
         "Schema", (cast(Any, Protocol),), {"__annotations__": {"a.b": list[str], "a": Inner}}
     )
-    df = pl.DataFrame({"a.b": [1], "a": [{"b": None}]})
+    # c keeps the struct from being null: polars 1.0 reads a struct of only nulls as null
+    df = pl.DataFrame({"a.b": [1], "a": [{"b": None, "c": "x"}]})
 
     with pytest.raises(ValidationErrorGroup) as exc_info:
         DataFrame[schema](df, fail_fast=False)
