@@ -1,7 +1,7 @@
 import pickle
 
 from pavise import exceptions
-from pavise.exceptions import ValidationError, ValidationErrorGroup
+from pavise.exceptions import FailureCase, ValidationError, ValidationErrorGroup
 
 
 def test_validation_error_inherits_pavise_error():
@@ -99,3 +99,76 @@ def test_validation_error_group_message_with_an_empty_error_message():
     group = ValidationErrorGroup.from_errors([ValidationError("")])
 
     assert str(group) == "1 validation error\n  "
+
+
+def test_failure_case_of_an_error_without_rows_names_its_column():
+    error = ValidationError("missing", column_name="id", check="missing")
+    assert error.failure_cases == [FailureCase(column="id", path=None, check="missing")]
+
+
+def test_failure_case_row_and_value_default_to_none():
+    case = FailureCase(column=None, path=None, check="strict")
+    assert case.row is None
+    assert case.value is None
+
+
+def test_failure_cases_hold_every_failing_row():
+    error = ValidationError.new_with_samples(
+        "age",
+        "values must be >= 0",
+        [(0, -1)],
+        2,
+        check="Ge(value=0)",
+        failures=lambda: [(0, -1), (5, -2)],
+    )
+    assert error.failure_cases == [
+        FailureCase(column="age", path=None, check="Ge(value=0)", row=0, value=-1),
+        FailureCase(column="age", path=None, check="Ge(value=0)", row=5, value=-2),
+    ]
+
+
+def test_failure_cases_are_computed_once():
+    calls = []
+
+    def failures() -> list[tuple[int, int]]:
+        calls.append(1)
+        return [(0, -1)]
+
+    error = ValidationError("values must be >= 0", "age", check="Ge(value=0)", failures=failures)
+    assert calls == []
+    assert error.failure_cases is error.failure_cases
+    assert calls == [1]
+
+
+def test_failure_cases_keep_the_nested_path():
+    error = ValidationError("bad", "history", check="dtype", failures=lambda: [(1, 2)])
+    nested = error._with_path("history[].zip")
+    assert nested.failure_cases == [
+        FailureCase(column="history", path="history[].zip", check="dtype", row=1, value=2)
+    ]
+
+
+def test_validation_error_pickles_with_its_failure_cases():
+    error = ValidationError(
+        "values must be >= 0", "age", check="Ge(value=0)", failures=lambda: [(3, -1)]
+    )
+    restored = pickle.loads(pickle.dumps(error))
+    assert str(restored) == str(error)
+    assert restored.column_name == "age"
+    assert restored.failure_cases == error.failure_cases
+
+
+def test_validation_error_group_failure_cases_join_those_of_its_errors():
+    group = ValidationErrorGroup.from_errors(
+        [
+            ValidationError("missing", "id", check="missing"),
+            ValidationError(
+                "values must be >= 0", "age", check="Ge(value=0)", failures=lambda: [(1, -1)]
+            ),
+        ]
+    )
+    assert group.failure_cases == [
+        FailureCase(column="id", path=None, check="missing"),
+        FailureCase(column="age", path=None, check="Ge(value=0)", row=1, value=-1),
+    ]
+    assert pickle.loads(pickle.dumps(group)).failure_cases == group.failure_cases

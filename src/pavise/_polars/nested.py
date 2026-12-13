@@ -27,7 +27,7 @@ from pavise._polars.validator_impl import (
     is_in_values,
     require_orderable_dtype,
 )
-from pavise._violation import Violation, with_length
+from pavise._violation import Violation, check_name, with_length
 from pavise.exceptions import ValidationError
 from pavise.validators import MaxLen, MinLen
 
@@ -48,11 +48,15 @@ def _check_dtype(
     node = field.node
     if isinstance(node, ListOf):
         if not isinstance(dtype, (pl.List, pl.Array)):
-            raise nested_error(f"expected {format_field(field)}, got {dtype}", column_name, path)
+            raise nested_error(
+                f"expected {format_field(field)}, got {dtype}", column_name, path, "dtype"
+            )
         _check_dtype(node.element, dtype.inner, column_name, f"{path}[]", strict)  # type: ignore[arg-type]
     elif isinstance(node, StructOf):
         if not isinstance(dtype, pl.Struct):
-            raise nested_error(f"expected {format_field(field)}, got {dtype}", column_name, path)
+            raise nested_error(
+                f"expected {format_field(field)}, got {dtype}", column_name, path, "dtype"
+            )
         actual = {f.name: f.dtype for f in dtype.fields}
         for name, sub in node.fields.items():
             if name not in actual:
@@ -62,11 +66,14 @@ def _check_dtype(
                     f"missing struct field '{name}' (found fields: {list(actual)})",
                     column_name,
                     path,
+                    "missing",
                 )
             _check_dtype(sub, actual[name], column_name, f"{path}.{name}", strict)  # type: ignore[arg-type]
         extra = sorted(set(actual) - set(node.fields))
         if strict and extra:
-            raise nested_error(f"Strict mode: unexpected struct fields {extra}", column_name, path)
+            raise nested_error(
+                f"Strict mode: unexpected struct fields {extra}", column_name, path, "strict"
+            )
     else:
         _check_scalar_dtype(field, dtype, column_name, path)
 
@@ -82,7 +89,9 @@ def _check_scalar_dtype(field: Field, dtype: pl.DataType, column_name: str, path
         raise nested_error(f"unsupported type: {dtype_name(expected)}", column_name, path)
 
     if not matches:
-        raise nested_error(f"expected {dtype_name(expected)}, got {dtype}", column_name, path)
+        raise nested_error(
+            f"expected {dtype_name(expected)}, got {dtype}", column_name, path, "dtype"
+        )
 
     # Orderability depends only on the dtype, so reject it before LazyFrame.collect()
     for validator in field.validators:
@@ -121,16 +130,38 @@ def _element_rows(rows: Callable[[], pl.Series], lengths: pl.Series) -> Callable
 
 
 def _raise_for_rows(
-    message: str, rows: pl.Series, column: pl.Series, column_name: str, path: str
+    message: str,
+    rows: pl.Series,
+    column: pl.Series,
+    column_name: str,
+    path: str,
+    check: str,
+    invalid: pl.Series | None = None,
 ) -> NoReturn:
-    """Raise for the values found in ``rows``, showing the whole rows as samples."""
+    """
+    Raise for the values found in ``rows``, showing the whole rows as samples.
+
+    ``invalid`` holds the values that failed, one per row, for the failure cases; they are
+    null values if not given.
+    """
     invalid_rows = rows.unique(maintain_order=True)
     sample_rows = invalid_rows.head(MAX_SAMPLE_SIZE)
     samples: list[tuple[Any, ...]] = list(
         zip(sample_rows.to_list(), column.gather(sample_rows).to_list())
     )
+
+    def failures() -> list[tuple[Any, Any]]:
+        values = [None] * rows.len() if invalid is None else invalid.to_list()
+        return list(zip(rows.to_list(), values))
+
     raise ValidationError.new_with_samples(
-        column_name, message, samples, invalid_rows.len(), path=nested_path(column_name, path)
+        column_name,
+        message,
+        samples,
+        invalid_rows.len(),
+        path=nested_path(column_name, path),
+        check=check,
+        failures=failures,
     )
 
 
@@ -157,6 +188,7 @@ def _check_values(
                 column,
                 column_name,
                 path,
+                "nullable",
             )
         values = values.filter(~is_null)
         rows = _filtered_rows(rows, ~is_null)
@@ -193,6 +225,8 @@ def _check_values(
                 column,
                 column_name,
                 path,
+                "literal",
+                values.filter(invalid),
             )
 
     # After the nested values are checked, so Custom never sees nulls or values of the wrong
@@ -200,7 +234,9 @@ def _check_values(
     for validator in field.validators:
         violation = _find_nested_violation(node, values, validator, column_name, path)
         if violation is not None:
-            _raise_violation(violation, values, rows(), column, column_name, path)
+            _raise_violation(
+                violation, check_name(validator), values, rows(), column, column_name, path
+            )
 
 
 def _find_nested_violation(
@@ -233,6 +269,7 @@ def _find_nested_violation(
 
 def _raise_violation(
     violation: Violation,
+    check: str,
     values: pl.Series,
     rows: pl.Series,
     column: pl.Series,
@@ -241,7 +278,8 @@ def _raise_violation(
 ) -> NoReturn:
     mask = violation.mask
     invalid_values = values.filter(mask)
-    sample_rows = rows.filter(mask).head(MAX_SAMPLE_SIZE)
+    invalid_rows = rows.filter(mask)
+    sample_rows = invalid_rows.head(MAX_SAMPLE_SIZE)
     samples = list(
         zip(
             sample_rows.to_list(),
@@ -256,6 +294,8 @@ def _raise_violation(
         violation.format_value,
         column_name,
         path,
+        check,
+        lambda: list(zip(invalid_rows.to_list(), invalid_values.to_list())),
     )
 
 

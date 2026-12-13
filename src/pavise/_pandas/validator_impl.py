@@ -21,8 +21,8 @@ from pavise._bounds import (
 )
 from pavise._errors import ErrorCollector
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
-from pavise._violation import Violation, with_length
-from pavise.exceptions import ValidationError
+from pavise._violation import Violation, check_name, with_length
+from pavise.exceptions import Failures, ValidationError
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 # The units of a datetime column, on numpy and on pyarrow storage
@@ -93,7 +93,13 @@ def apply_validators(
                 continue
             samples, total_invalid = get_invalid_samples(series, violation.mask)
             raise ValidationError.new_with_samples(
-                col_name, violation.message, samples, total_invalid, violation.format_value
+                col_name,
+                violation.message,
+                samples,
+                total_invalid,
+                violation.format_value,
+                check=check_name(validator),
+                failures=invalid_values(series, violation.mask),
             )
 
 
@@ -113,6 +119,21 @@ def find_violation(
     Raises:
         ValidationError: if the validator cannot be applied to the series at all
     """
+    try:
+        return _find_violation(series, validator, col_name, str_len, schema_type)
+    except ValidationError as e:
+        # Such as a bound on a column of strings: the validator fails as a whole
+        e.check = check_name(validator)
+        raise
+
+
+def _find_violation(
+    series: pd.Series,
+    validator: Any,
+    col_name: str,
+    str_len: Callable[[], pd.Series] | None,
+    schema_type: Any,
+) -> Violation | None:
     if isinstance(validator, _BOUND_VALIDATORS):
         _require_orderable(series, validator, col_name)
 
@@ -348,6 +369,18 @@ def get_invalid_samples(
         for pos in range(len(invalid))
     ]
     return samples, len(positions)
+
+
+def invalid_values(series: pd.Series, invalid_mask: pd.Series) -> Failures:
+    """Every value ``invalid_mask`` marks, with its row label, as Python values when called."""
+    positions = np.flatnonzero(invalid_mask.to_numpy(dtype=bool, na_value=False))
+    # Taken now, so changes to the DataFrame after the error do not show in it (pandas < 3
+    # shares the data without copy-on-write), and only the failing values are kept
+    invalid = series.iloc[positions].copy()
+    return lambda: [
+        (_to_python_scalar(row), _to_python_scalar(value))
+        for row, value in zip(invalid.index, invalid.to_list())
+    ]
 
 
 def _to_python_scalar(value: Any) -> Any:

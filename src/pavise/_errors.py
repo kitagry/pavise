@@ -34,3 +34,12 @@ class ErrorCollector:
     def raise_errors(self) -> None:
         if self.errors:
             raise ValidationErrorGroup.from_errors(self.errors)
+
+
+def strict_error(extra_cols: set[str]) -> ValidationError:
+    """The error for columns a strict schema does not have, one failure case per column."""
+    return ValidationError(
+        f"Strict mode: unexpected columns {sorted(extra_cols)}",
+        check="strict",
+        failures=lambda: [(None, column) for column in sorted(extra_cols)],
+    )

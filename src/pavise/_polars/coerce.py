@@ -16,7 +16,7 @@ from pavise._polars.dtypes import (
     dtype_name,
     is_dtype_annotation,
 )
-from pavise._polars.validator_impl import get_invalid_samples
+from pavise._polars.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
 
 
@@ -57,6 +57,8 @@ def _convert(series: pl.Series, dtype: pl.DataType, type_name: str) -> pl.Series
             samples,
             total_invalid,
             repr,
+            check="coerce",
+            failures=invalid_values(series, lost),
         )
     return converted
 

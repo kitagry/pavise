@@ -8,7 +8,7 @@ import polars as pl
 
 from pavise import pandas as pv_pd
 from pavise import polars as pv_pl
-from pavise.exceptions import ValidationError, ValidationErrorGroup
+from pavise.exceptions import FailureCase, ValidationError, ValidationErrorGroup
 
 
 class User(Protocol):
@@ -25,3 +25,4 @@ try:
     pv_pd.DataFrame[User](pd.DataFrame(), fail_fast=False)
 except ValidationErrorGroup as group:
     assert_type(group.exceptions, tuple[ValidationError, ...])
+    assert_type(group.failure_cases, list[FailureCase])

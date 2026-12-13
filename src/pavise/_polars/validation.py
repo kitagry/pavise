@@ -17,7 +17,7 @@ except ImportError:
     raise ImportError("Polars is not installed. Install it with: pip install pavise[polars]")
 
 from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
-from pavise._errors import ErrorCollector
+from pavise._errors import ErrorCollector, strict_error
 from pavise._polars.dtypes import (
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,
@@ -34,6 +34,7 @@ from pavise._polars.validator_impl import (
     column_values,
     comparable_columns,
     get_invalid_samples,
+    invalid_values,
     is_in_expr,
     is_in_values,
     is_pattern,
@@ -102,7 +103,7 @@ def validate_dataframe(
         extra_cols = set(df.columns) - set(schema_cols)
         if extra_cols:
             with errors.check():
-                raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
+                raise strict_error(extra_cols)
 
     for i, check in enumerate(dataframe_checks):
         if isinstance(check, UniqueCheck):
@@ -255,20 +256,29 @@ def _run_unique_check(df: pl.DataFrame, check: UniqueCheck) -> None:
         (values.row(rows[0], named=True), rows, count)
         for rows, count in groups.select("row", "count").head(MAX_SAMPLE_SIZE).iter_rows()
     ]
-    raise ValidationError.new_with_duplicate_keys(check.columns, duplicates, groups.height)
+
+    def failures() -> list[tuple[Any, Any]]:
+        rows = duplicated.arg_true()
+        return list(zip(rows.to_list(), values[rows].iter_rows(named=True)))
+
+    raise ValidationError.new_with_duplicate_keys(
+        check.columns, duplicates, groups.height, failures
+    )
 
 
 def _run_dataframe_check(df: pl.DataFrame, check: DataFrameCheck, schema_cols: list[str]) -> None:
     """Run a DataFrame-level check and raise with sample violating rows if it fails."""
     result = check.func(df)
     base_message = f"DataFrame check '{check.name}' failed"
+    check_name = f"dataframe_check({check.name!r})"
 
     if isinstance(result, pl.Expr):
         evaluated = df.select(result)
         if evaluated.width != 1:
             raise ValidationError(
                 f"DataFrame check '{check.name}' must return an Expr producing a single column, "
-                f"got {evaluated.width} columns"
+                f"got {evaluated.width} columns",
+                check=check_name,
             )
         result = evaluated.to_series()
         # Aggregations like pl.col("a").sum() == 100 evaluate to one value for the whole frame.
@@ -279,7 +289,7 @@ def _run_dataframe_check(df: pl.DataFrame, check: DataFrameCheck, schema_cols: l
 
     if isinstance(result, bool):
         if not result:
-            raise ValidationError(base_message)
+            raise ValidationError(base_message, check=check_name)
         return
 
     if not isinstance(result, pl.Series) or result.dtype != pl.Boolean:
@@ -289,13 +299,15 @@ def _run_dataframe_check(df: pl.DataFrame, check: DataFrameCheck, schema_cols: l
             type_name = type(result).__name__
         raise ValidationError(
             f"DataFrame check '{check.name}' must return a boolean Series, Expr or bool, "
-            f"got {type_name}"
+            f"got {type_name}",
+            check=check_name,
         )
 
     if result.len() != df.height:
         raise ValidationError(
             f"DataFrame check '{check.name}' must return one value per row, "
-            f"got {result.len()} values for {df.height} rows"
+            f"got {result.len()} values for {df.height} rows",
+            check=check_name,
         )
 
     # Null means the check could not be evaluated for the row, which counts as passing.
@@ -305,15 +317,23 @@ def _run_dataframe_check(df: pl.DataFrame, check: DataFrameCheck, schema_cols: l
     if total_invalid == 0:
         return
 
-    row_numbers = invalid_mask.arg_true().head(MAX_SAMPLE_SIZE).to_list()
-    if schema_cols:
-        invalid_rows = _exact_columns(df, schema_cols).filter(invalid_mask).head(MAX_SAMPLE_SIZE)
-        rows: list[dict[str, Any]] = list(invalid_rows.iter_rows(named=True))
-    else:
-        # A frame without columns has no rows to filter, though each row still failed
-        rows = [{} for _ in row_numbers]
-    samples: list[tuple[Any, ...]] = list(zip(row_numbers, rows))
-    raise ValidationError.new_with_samples(None, base_message, samples, total_invalid)
+    def rows(limit: int) -> list[tuple[Any, Any]]:
+        row_numbers = invalid_mask.arg_true().head(limit).to_list()
+        if not schema_cols:
+            # A frame without columns has no rows to filter, though each row still failed
+            return [(row, {}) for row in row_numbers]
+        invalid_rows = _exact_columns(df, schema_cols).filter(invalid_mask).head(limit)
+        return list(zip(row_numbers, invalid_rows.iter_rows(named=True)))
+
+    samples: list[tuple[Any, ...]] = rows(MAX_SAMPLE_SIZE)
+    raise ValidationError.new_with_samples(
+        None,
+        base_message,
+        samples,
+        total_invalid,
+        check=check_name,
+        failures=lambda: rows(total_invalid),
+    )
 
 
 def validate_lazyframe_schema(
@@ -350,7 +370,7 @@ def validate_lazyframe_schema(
         extra_cols = lf_cols - schema_cols
         if extra_cols:
             with errors.check():
-                raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
+                raise strict_error(extra_cols)
 
     errors.raise_errors()
 
@@ -358,7 +378,7 @@ def validate_lazyframe_schema(
 def _check_lazyframe_column_exists(lf_schema: pl.Schema, col_name: str) -> None:
     """Check if a column exists in the LazyFrame schema."""
     if col_name not in lf_schema.names():
-        raise ValidationError("missing", column_name=col_name)
+        raise ValidationError("missing", column_name=col_name, check="missing")
 
 
 def _check_lazyframe_column_type(
@@ -384,6 +404,7 @@ def _check_lazyframe_column_type(
             raise ValidationError(
                 f"expected {dtype_name(base_type)}, got {col_dtype}",
                 column_name=col_name,
+                check="dtype",
             )
         return
 
@@ -398,6 +419,7 @@ def _check_lazyframe_column_type(
                     raise ValidationError(
                         f"expected {literal_base_type.__name__}, got {col_dtype}",
                         column_name=col_name,
+                        check="dtype",
                     )
         return
 
@@ -417,6 +439,7 @@ def _check_lazyframe_column_type(
         raise ValidationError(
             f"expected {base_type.__name__}, got {col_dtype}",
             column_name=col_name,
+            check="dtype",
         )
 
 
@@ -468,13 +491,24 @@ def _raise_type_error_with_samples(
         f"expected {expected_type.__name__}, got {actual_dtype}",
         samples,
         total_invalid,
+        check="dtype",
+        failures=invalid_values(series, invalid_mask),
+    )
+
+
+def _null_error(series: pl.Series, col_name: str) -> ValidationError:
+    return ValidationError(
+        "is non-optional but contains null values",
+        column_name=col_name,
+        check="nullable",
+        failures=lambda: [(row, None) for row in series.is_null().arg_true().to_list()],
     )
 
 
 def _check_column_exists(df: pl.DataFrame, col_name: str) -> None:
     """Check if a column exists in the DataFrame."""
     if col_name not in df.columns:
-        raise ValidationError("missing", column_name=col_name)
+        raise ValidationError("missing", column_name=col_name, check="missing")
 
 
 def _check_column_type(
@@ -502,6 +536,7 @@ def _check_column_type(
             raise ValidationError(
                 f"expected {dtype_name(base_type)}, got {col_dtype}",
                 column_name=col_name,
+                check="dtype",
             )
         _apply_validators(series, validators, col_name, passed, errors)
         return
@@ -509,7 +544,7 @@ def _check_column_type(
     if get_origin(base_type) is Literal:
         allowed_values = get_args(base_type)
         if not is_optional and None not in allowed_values and series.null_count() > 0:
-            raise ValidationError("is non-optional but contains null values", column_name=col_name)
+            raise _null_error(series, col_name)
         if (col_name, "literal") not in passed:
             # is_in propagates nulls, so nulls never count as invalid values here
             invalid_mask = ~is_in_values(series, allowed_values)
@@ -521,6 +556,8 @@ def _check_column_type(
                     samples,
                     total_invalid,
                     repr,
+                    check="literal",
+                    failures=invalid_values(series, invalid_mask),
                 )
         _apply_validators(series, validators, col_name, passed, errors)
         return
@@ -548,6 +585,8 @@ def _check_column_type(
                 samples,
                 total_invalid,
                 repr,
+                check="dtype",
+                failures=invalid_values(series, invalid_mask),
             )
 
         _apply_validators(series, validators, col_name, passed, errors)
@@ -566,7 +605,7 @@ def _check_column_type(
         series = series.cast(TYPE_TO_DTYPE[base_type])
 
     if not is_optional and series.null_count() > 0:
-        raise ValidationError("is non-optional but contains null values", column_name=col_name)
+        raise _null_error(series, col_name)
 
     _apply_validators(series, validators, col_name, passed, errors)
 
