@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from pavise.validators import Custom
+
 
 @dataclass
 class Violation:
@@ -21,3 +23,11 @@ class Violation:
 def with_length(value: Any) -> str:
     """Format a string or list value together with its length."""
     return f"{value!r} (length: {len(value)})"
+
+
+def check_name(validator: Any) -> str:
+    """How a validator is named in FailureCase.check: as written in the schema."""
+    # A Custom's function shows only as its address, so the message names it instead
+    if isinstance(validator, Custom):
+        return f"Custom({validator.message!r})"
+    return repr(validator)

@@ -106,7 +106,7 @@ Sample invalid values (showing first 2 of 2):
 | 🧺 | **Every error at once** | `fail_fast=False` reports every failing column and check in one `ValidationErrorGroup` |
 | 🎲 | **Property-based testing** | Generate DataFrames that match a schema as a hypothesis strategy, 10,000 rows in milliseconds |
 | 🐼 | **pandas & polars** | The same schema works on both backends, including polars `LazyFrame` |
-| 💬 | **Readable errors** | Errors name the column and show sample rows with the invalid values |
+| 💬 | **Readable errors** | Errors name the column and show sample rows with the invalid values, and list every failing row in `failure_cases` for programs |
 
 ### Why "pavise"?
 
@@ -402,8 +402,8 @@ Where they are about even:
 
 Notes:
 
-- pandera can return failure cases as a DataFrame, drop invalid rows and coerce types.
-  Part of pandera's cost pays for those features.
+- pandera can drop invalid rows and parse strings when it coerces types. Part of pandera's
+  cost pays for those features.
 - pandera validates only the schema of a polars `LazyFrame` by default. pavise checks values
   when the `LazyFrame` is collected.
 

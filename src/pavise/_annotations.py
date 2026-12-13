@@ -30,7 +30,7 @@ from typing import (
 import typing_extensions
 from typing_extensions import is_protocol, is_typeddict
 
-from pavise.exceptions import ValidationError
+from pavise.exceptions import Failures, ValidationError
 from pavise.types import NotRequiredColumn
 from pavise.validators import Custom, MaxLen, MinLen, Unique
 
@@ -514,11 +514,14 @@ def nested_violation_error(
     format_value: Callable[[Any], str],
     column_name: str,
     path: str,
+    check: str,
+    failures: Failures,
 ) -> ValidationError:
     """
     Report values a validator rejected at ``path``, given as (row, value, row value) samples.
 
     Inside a List or Struct column, each sample also shows the whole row it was found in.
+    ``failures`` gives the (row, value) pair of every rejected value.
     """
     at_column = path == column_name
     msg = f"{message}\n\nSample invalid values (showing first {len(samples)} of {total_invalid}):"
@@ -531,11 +534,17 @@ def nested_violation_error(
         column_name=column_name,
         invalid_samples=[(row, value) for row, value, _ in samples],
         path=nested_path(column_name, path),
+        check=check,
+        failures=failures,
     )
 
 
-def nested_error(message: str, column_name: str, path: str) -> ValidationError:
-    return ValidationError(message, column_name=column_name, path=nested_path(column_name, path))
+def nested_error(
+    message: str, column_name: str, path: str, check: str = "schema"
+) -> ValidationError:
+    return ValidationError(
+        message, column_name=column_name, path=nested_path(column_name, path), check=check
+    )
 
 
 def _resolve_forward_reference(annotation: str, column_name: str, owner: type | None) -> Any:

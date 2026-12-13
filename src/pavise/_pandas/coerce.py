@@ -16,7 +16,7 @@ from pavise._pandas.validation import (
     TYPE_TO_DTYPE,
     _is_untyped_all_null,
 )
-from pavise._pandas.validator_impl import get_invalid_samples
+from pavise._pandas.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
 
 
@@ -166,11 +166,14 @@ def _coerce_number(
 def _raise_if_lost(series: pd.Series, lost: np.ndarray, type_name: str) -> None:
     if not lost.any():
         return
-    samples, total_invalid = get_invalid_samples(series, pd.Series(lost, index=series.index))
+    mask = pd.Series(lost, index=series.index)
+    samples, total_invalid = get_invalid_samples(series, mask)
     raise ValidationError.new_with_samples(
         str(series.name),
         f"cannot coerce {series.dtype} to {type_name} without losing values",
         samples,
         total_invalid,
         repr,
+        check="coerce",
+        failures=invalid_values(series, mask),
     )

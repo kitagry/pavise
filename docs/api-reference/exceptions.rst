@@ -56,3 +56,12 @@ Raised with every error when validation runs with ``fail_fast=False``. It is a
 .. autoclass:: pavise.exceptions.ValidationErrorGroup
    :members: exceptions
    :show-inheritance:
+
+FailureCase
+-----------
+
+One failure in a form programs can read, as listed by ``failure_cases`` (see
+:doc:`../user-guide/error-messages`).
+
+.. autoclass:: pavise.exceptions.FailureCase
+   :show-inheritance:

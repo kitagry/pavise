@@ -20,12 +20,14 @@ import numpy as np
 import pandas as pd
 
 from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
-from pavise._errors import ErrorCollector
+from pavise._errors import ErrorCollector, strict_error
 from pavise._pandas.nested import check_nested_column
 from pavise._pandas.validator_impl import (
     MAX_SAMPLE_SIZE,
+    _to_python_scalar,
     apply_validators,
     get_invalid_samples,
+    invalid_values,
     is_arrow_type,
 )
 from pavise.checks import DataFrameCheck, UniqueCheck, check_key_columns, get_dataframe_checks
@@ -215,7 +217,7 @@ def validate_dataframe(
         extra_cols = set(df.columns) - set(schema_cols)
         if extra_cols:
             with errors.check():
-                raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
+                raise strict_error(extra_cols)
 
     for check in get_dataframe_checks(schema):
         if isinstance(check, UniqueCheck):
@@ -277,7 +279,16 @@ def _run_unique_check(df: pd.DataFrame, check: UniqueCheck) -> None:
         )
         for _, group in itertools.islice(groups, MAX_SAMPLE_SIZE)
     ]
-    raise ValidationError.new_with_duplicate_keys(check.columns, duplicates, groups.ngroups)
+
+    # Taken now, so changes to the DataFrame after the error do not show in it
+    duplicated_rows = df.iloc[positions, df.columns.get_indexer_for(columns)].copy()
+
+    def failures() -> list[tuple[Any, Any]]:
+        return list(zip(duplicated_rows.index.tolist(), duplicated_rows.to_dict("records")))
+
+    raise ValidationError.new_with_duplicate_keys(
+        check.columns, duplicates, groups.ngroups, failures
+    )
 
 
 # pandas 3 hashes the whole string, NUL characters included
@@ -373,16 +384,18 @@ def _run_dataframe_check(df: pd.DataFrame, check: DataFrameCheck, schema_cols: l
     """Run a DataFrame-level check and raise with sample violating rows if it fails."""
     result = check.func(df)
     base_message = f"DataFrame check '{check.name}' failed"
+    check_name = f"dataframe_check({check.name!r})"
 
     if isinstance(result, (bool, np.bool_)):
         if not result:
-            raise ValidationError(base_message)
+            raise ValidationError(base_message, check=check_name)
         return
 
     if not isinstance(result, pd.Series):
         raise ValidationError(
             f"DataFrame check '{check.name}' must return a boolean Series or bool, "
-            f"got {type(result).__name__}"
+            f"got {type(result).__name__}",
+            check=check_name,
         )
 
     # Row-wise helpers like df.apply(..., axis=1) lose the bool dtype on an empty DataFrame.
@@ -392,13 +405,15 @@ def _run_dataframe_check(df: pd.DataFrame, check: DataFrameCheck, schema_cols: l
     if not pd.api.types.is_bool_dtype(result):
         raise ValidationError(
             f"DataFrame check '{check.name}' must return a boolean Series or bool, "
-            f"got Series of dtype {result.dtype}"
+            f"got Series of dtype {result.dtype}",
+            check=check_name,
         )
 
     if not result.index.equals(df.index):
         raise ValidationError(
             f"DataFrame check '{check.name}' must return a Series aligned with the "
-            "DataFrame's index"
+            "DataFrame's index",
+            check=check_name,
         )
 
     # Null means the check could not be evaluated for the row, which counts as passing.
@@ -407,11 +422,23 @@ def _run_dataframe_check(df: pd.DataFrame, check: DataFrameCheck, schema_cols: l
     if total_invalid == 0:
         return
 
-    # Slice positions first so only the sampled rows are copied, not every invalid row
-    positions = np.flatnonzero(invalid_mask.to_numpy(dtype=bool))[:MAX_SAMPLE_SIZE]
-    invalid_rows = df.iloc[positions][schema_cols]
-    samples: list[tuple[Any, ...]] = list(zip(invalid_rows.index, invalid_rows.to_dict("records")))
-    raise ValidationError.new_with_samples(None, base_message, samples, total_invalid)
+    positions = np.flatnonzero(invalid_mask.to_numpy(dtype=bool))
+
+    # Taken now, so changes to the DataFrame after the error do not show in it
+    invalid_rows = df.iloc[positions][schema_cols].copy()
+
+    def rows(limit: int) -> list[tuple[Any, Any]]:
+        head = invalid_rows.iloc[:limit]
+        return list(zip(head.index.tolist(), head.to_dict("records")))
+
+    raise ValidationError.new_with_samples(
+        None,
+        base_message,
+        rows(MAX_SAMPLE_SIZE),
+        total_invalid,
+        check=check_name,
+        failures=lambda: rows(total_invalid),
+    )
 
 
 def _extract_index_name_type_and_validators(
@@ -482,18 +509,25 @@ def _check_index_type(df: pd.DataFrame, expected_type: type, errors: ErrorCollec
     else:
         if index_name is not None:
             if df.index.name != index_name:
-                raise ValidationError(f"Index name expected '{index_name}', got {df.index.name!r}")
+                raise ValidationError(
+                    f"Index name expected '{index_name}', got {df.index.name!r}",
+                    check="index_name",
+                )
 
         if base_type not in TYPE_CHECKERS:
             raise ValidationError(f"unsupported type: {base_type}")
 
         # Before the dtype, as for columns: an int index with nulls is float64 or Int64
         if not is_optional and _index_has_nulls(df.index):
-            raise ValidationError("Index is non-optional but contains null values")
+            raise ValidationError(
+                "Index is non-optional but contains null values", check="nullable"
+            )
 
         checker = TYPE_CHECKERS[base_type]
         if not checker.dtype(df.index):
-            raise ValidationError(f"Index expected {base_type.__name__}, got {df.index.dtype}")
+            raise ValidationError(
+                f"Index expected {base_type.__name__}, got {df.index.dtype}", check="dtype"
+            )
 
         index_series = pd.Series(df.index)
         apply_validators(index_series, validators, "Index", base_type, errors)
@@ -512,18 +546,21 @@ def _check_multiindex_type(
 
     if not isinstance(df.index, pd.MultiIndex):
         raise ValidationError(
-            f"Expected MultiIndex with {len(level_types)} levels, got {type(df.index).__name__}"
+            f"Expected MultiIndex with {len(level_types)} levels, got {type(df.index).__name__}",
+            check="dtype",
         )
 
     if len(df.index.levels) != len(level_types):
         raise ValidationError(
-            f"Expected MultiIndex with {len(level_types)} levels, got {len(df.index.levels)}"
+            f"Expected MultiIndex with {len(level_types)} levels, got {len(df.index.levels)}",
+            check="dtype",
         )
 
     if index_names is not None:
         if tuple(df.index.names) != index_names:
             raise ValidationError(
-                f"Index names expected {index_names!r}, got {tuple(df.index.names)!r}"
+                f"Index names expected {index_names!r}, got {tuple(df.index.names)!r}",
+                check="index_name",
             )
 
     for level_idx, level_type in enumerate(level_types):
@@ -537,11 +574,13 @@ def _check_multiindex_type(
             level_name = df.index.names[level_idx]
             named = "" if level_name is None else f" ({level_name!r})"
             raise ValidationError(
-                f"Index level {level_idx}{named} is non-optional but contains null values"
+                f"Index level {level_idx}{named} is non-optional but contains null values",
+                check="nullable",
             )
         if not checker.dtype(level_data):
             raise ValidationError(
-                f"Index level {level_idx} expected {level_type.__name__}, got {level_data.dtype}"
+                f"Index level {level_idx} expected {level_type.__name__}, got {level_data.dtype}",
+                check="dtype",
             )
 
     if validators:
@@ -559,7 +598,7 @@ def _check_multiindex_type(
 def _check_column_exists(df: pd.DataFrame, col_name: str) -> None:
     """Check if a column exists in the DataFrame."""
     if col_name not in df.columns:
-        raise ValidationError("missing", column_name=col_name)
+        raise ValidationError("missing", column_name=col_name, check="missing")
 
 
 def _check_column_unique(df: pd.DataFrame, col_name: str) -> None:
@@ -570,8 +609,21 @@ def _check_column_unique(df: pd.DataFrame, col_name: str) -> None:
     count = len(df.columns.get_indexer_for([col_name]))
     if count > 1:
         raise ValidationError(
-            f"is duplicated ({count} columns have this name)", column_name=col_name
+            f"is duplicated ({count} columns have this name)",
+            column_name=col_name,
+            check="duplicate_column",
         )
+
+
+def _null_error(series: pd.Series, col_name: str) -> ValidationError:
+    # An Index cannot change, so taking it now keeps the rows as they were
+    null_rows = series.index[series.isna().to_numpy()]
+    return ValidationError(
+        "is non-optional but contains null values",
+        column_name=col_name,
+        check="nullable",
+        failures=lambda: [(_to_python_scalar(row), None) for row in null_rows],
+    )
 
 
 def _is_untyped_all_null(series: pd.Series) -> bool:
@@ -605,7 +657,7 @@ def _check_column_type(
     if isinstance(base_type, pd.api.extensions.ExtensionDtype):
         if col_series.dtype != base_type:
             raise ValidationError(
-                f"expected {base_type}, got {col_series.dtype}", column_name=col_name
+                f"expected {base_type}, got {col_series.dtype}", column_name=col_name, check="dtype"
             )
         apply_validators(col_series, validators, col_name, None, errors)
         return
@@ -618,6 +670,7 @@ def _check_column_type(
             raise ValidationError(
                 f"expected {base_tname}, got {col_tname}",
                 column_name=col_name,
+                check="dtype",
             )
         apply_validators(col_series, validators, col_name, None, errors)
         return
@@ -626,7 +679,7 @@ def _check_column_type(
         allowed_values = get_args(base_type)
         null_mask = col_series.isna()
         if not is_optional and None not in allowed_values and null_mask.any():
-            raise ValidationError("is non-optional but contains null values", column_name=col_name)
+            raise _null_error(col_series, col_name)
         # isin flags nulls as not allowed, while whether nulls are allowed is decided above
         invalid_mask = ~col_series.isin(allowed_values) & ~null_mask
         if invalid_mask.any():
@@ -637,6 +690,8 @@ def _check_column_type(
                 samples,
                 total_invalid,
                 repr,
+                check="literal",
+                failures=invalid_values(col_series, invalid_mask),
             )
         apply_validators(col_series, validators, col_name, None, errors)
         return
@@ -664,6 +719,8 @@ def _check_column_type(
                 samples,
                 total_invalid,
                 repr,
+                check="dtype",
+                failures=invalid_values(col_series, invalid_mask),
             )
 
         apply_validators(col_series, validators, col_name, union_types, errors)
@@ -676,7 +733,7 @@ def _check_column_type(
     col_dtype = col_series.dtype
 
     if not is_optional and col_series.isna().any():
-        raise ValidationError("is non-optional but contains null values", column_name=col_name)
+        raise _null_error(col_series, col_name)
     if is_optional and not checker.dtype(col_series) and _is_untyped_all_null(col_series):
         # Validators reject the fallback dtype (Range on object, Regex on float64), while
         # nulls of the declared type are skipped by them as in any other Optional column.
@@ -690,6 +747,8 @@ def _check_column_type(
             samples,
             total_invalid,
             repr,
+            check="dtype",
+            failures=invalid_values(col_series, invalid_mask),
         )
 
     apply_validators(col_series, validators, col_name, base_type, errors)

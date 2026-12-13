@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any, Self, cast
+
+# The (row, value) pairs an error failed on, computed only when failure_cases is read: they
+# hold every failing row, which can be many more than the samples in the message.
+Failures = Callable[[], Iterable[tuple[Any, Any]]]
 
 
 class PaviseError(Exception):
@@ -12,6 +17,32 @@ class PaviseError(Exception):
 
 # Kept for backward compatibility with code written against the old project name.
 PatrolError = PaviseError
+
+
+@dataclass(frozen=True)
+class FailureCase:
+    """
+    One failure of a validation check, in a form programs can read.
+
+    Attributes:
+        column: The column that failed, or None for a check of the whole DataFrame
+        path: Where inside a List or Struct column the failure is, e.g. ``history[].zip``
+            (None for a failure of the column itself)
+        check: The check that failed: a validator as written in the schema, such as
+            ``"Ge(value=0)"``, or one of ``"missing"``, ``"duplicate_column"``, ``"dtype"``,
+            ``"nullable"``, ``"literal"``, ``"strict"``, ``"index_name"``, ``"coerce"``,
+            ``"unique_key('user_id', 'date')"``, ``"dataframe_check('name')"`` and
+            ``"schema"`` (the schema cannot be applied, such as an unsupported type)
+        row: The row that failed: the index label on pandas, the row number on polars.
+            None for a failure of the whole column or DataFrame
+        value: The value that failed, or None for a failure of the whole column or DataFrame
+    """
+
+    column: str | None
+    path: str | None
+    check: str
+    row: Any = None
+    value: Any = None
 
 
 class ValidationError(PaviseError):
@@ -24,6 +55,7 @@ class ValidationError(PaviseError):
         path: Where inside a List or Struct column the failure is, e.g. ``history[].zip``
             (None for a failure of the column itself)
         invalid_samples: List of (row_index, value) tuples showing sample invalid values
+        check: The check that failed, as in FailureCase.check
     """
 
     def __init__(
@@ -32,6 +64,9 @@ class ValidationError(PaviseError):
         column_name: str | None = None,
         invalid_samples: list[tuple[Any, ...]] | None = None,
         path: str | None = None,
+        *,
+        check: str = "schema",
+        failures: Failures | None = None,
     ):
         msg = base_message
         if path or column_name:
@@ -41,10 +76,47 @@ class ValidationError(PaviseError):
         self.column_name = column_name
         self.path = path
         self.invalid_samples = invalid_samples or []
+        self.check = check
+        self._failures = failures
+        self._failure_cases: list[FailureCase] | None = None
+
+    @property
+    def failure_cases(self) -> list[FailureCase]:
+        """
+        Every failure as a FailureCase: one per failing row, or a single one with no row for
+        a failure of the whole column or DataFrame.
+
+        Unlike ``invalid_samples``, every failing row is included, not just a sample.
+        """
+        if self._failure_cases is None:
+            failures = [] if self._failures is None else self._failures()
+            self._failure_cases = [
+                FailureCase(self.column_name, self.path, self.check, row, value)
+                for row, value in failures
+            ]
+            # A dtype mismatch can reject a column whose values all pass on their own
+            if not self._failure_cases:
+                self._failure_cases = [FailureCase(self.column_name, self.path, self.check)]
+            # The rows are kept, so the data they were read from need not be
+            self._failures = None
+        return self._failure_cases
+
+    def __reduce__(self) -> Any:
+        # failures reads the rows from the data, which is neither picklable nor wanted in
+        # the pickle, so the failure cases are taken along instead
+        self.failure_cases  # noqa: B018
+        return super().__reduce__()
 
     def _with_path(self, path: str | None) -> Self:
         """The same error reported at ``path`` inside its List or Struct column."""
-        return type(self)(self._base_message, self.column_name, self.invalid_samples, path=path)
+        return type(self)(
+            self._base_message,
+            self.column_name,
+            self.invalid_samples,
+            path=path,
+            check=self.check,
+            failures=self._failures,
+        )
 
     @classmethod
     def new_with_samples(
@@ -55,6 +127,9 @@ class ValidationError(PaviseError):
         total_invalid: int,
         format_value: Callable[[Any], str] = repr,
         path: str | None = None,
+        *,
+        check: str = "schema",
+        failures: Failures | None = None,
     ) -> Self:
         """
         Create a ValidationError with a formatted message including sample invalid values.
@@ -65,6 +140,8 @@ class ValidationError(PaviseError):
             total_invalid: Total number of invalid values
             format_value: Optional function to format values (default: repr)
             path: Where inside a List or Struct column the invalid values are
+            check: The check that failed, as in FailureCase.check
+            failures: Gives the (row, value) pair of every invalid value when called
 
         Returns:
         Formatted error message
@@ -74,7 +151,14 @@ class ValidationError(PaviseError):
         if total_invalid > 0:
             msg += f"\n\nSample invalid values (showing first {len(samples)} of {total_invalid}):"
             msg += "".join([f"\n  Row {idx}: {format_value(val)}" for idx, val in samples])
-        return cls(msg, column_name=col_name, invalid_samples=samples, path=path)
+        return cls(
+            msg,
+            column_name=col_name,
+            invalid_samples=samples,
+            path=path,
+            check=check,
+            failures=failures,
+        )
 
     @classmethod
     def new_with_duplicate_keys(
@@ -82,6 +166,7 @@ class ValidationError(PaviseError):
         columns: tuple[str, ...],
         duplicates: list[tuple[dict[str, Any], list[Any], int]],
         total_keys: int,
+        failures: Failures | None = None,
     ) -> Self:
         """
         Create a ValidationError for a failed ``@unique`` check.
@@ -90,6 +175,7 @@ class ValidationError(PaviseError):
             columns: Key columns of the check
             duplicates: Sample duplicate keys as (key, sample row labels, number of rows)
             total_keys: Total number of duplicate keys
+            failures: Gives the (row label, key) pair of every duplicated row when called
 
         ``invalid_samples`` holds a (row label, key) tuple for each sample row.
         """
@@ -104,7 +190,8 @@ class ValidationError(PaviseError):
             else:
                 msg += f"\n  {key!r}: rows [{shown}]"
             samples.extend((row, key) for row in rows)
-        return cls(msg, invalid_samples=samples)
+        check = f"unique_key({', '.join(map(repr, columns))})"
+        return cls(msg, invalid_samples=samples, check=check, failures=failures)
 
 
 # Named after ExceptionGroup, which it is, rather than with the Error suffix N818 expects
@@ -126,6 +213,7 @@ class ValidationErrorGroup(ExceptionGroup[ValidationError], ValidationError):  #
         self.column_name = None
         self.path = None
         self.invalid_samples = []
+        self.check = "group"
 
     @classmethod
     def from_errors(cls, errors: Sequence[ValidationError]) -> Self:
@@ -139,6 +227,15 @@ class ValidationErrorGroup(ExceptionGroup[ValidationError], ValidationError):  #
     def exceptions(self) -> tuple[ValidationError, ...]:
         """The errors, one per failure; pavise never nests a group in another."""
         return cast(tuple[ValidationError, ...], super().exceptions)
+
+    @property
+    def failure_cases(self) -> list[FailureCase]:
+        """The failure cases of every error, in order."""
+        return [case for error in self.exceptions for case in error.failure_cases]
+
+    def __reduce__(self) -> Any:
+        # ExceptionGroup pickles the errors, which take their failure cases along
+        return ExceptionGroup.__reduce__(self)
 
     def __str__(self) -> str:
         # The message already counts the errors that ExceptionGroup would count again

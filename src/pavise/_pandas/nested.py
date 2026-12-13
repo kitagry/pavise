@@ -22,8 +22,8 @@ from pavise._annotations import (
     nested_violation_error,
 )
 from pavise._pandas.validator_impl import MAX_SAMPLE_SIZE, _to_python_scalar, find_violation
-from pavise._violation import Violation, with_length
-from pavise.exceptions import ValidationError
+from pavise._violation import Violation, check_name, with_length
+from pavise.exceptions import Failures, ValidationError
 from pavise.validators import MaxLen, MinLen
 
 # pyarrow.types predicates accepted for each scalar type inside a List or Struct column. Names,
@@ -67,6 +67,7 @@ def check_nested_column(field: Field, series: pd.Series, column_name: str, stric
         raise ValidationError(
             f"expected {format_field(field)}, got {series.dtype}{_ARROW_DTYPE_HINT}",
             column_name=column_name,
+            check="dtype",
         )
     _check_type(field, arrow_type, str(series.dtype), column_name, column_name, strict)
 
@@ -94,12 +95,16 @@ def _check_type(
     node = field.node
     if isinstance(node, ListOf):
         if not _matches(arrow_type, _LIST_PREDICATES):
-            raise nested_error(f"expected {format_field(field)}, got {shown}", column_name, path)
+            raise nested_error(
+                f"expected {format_field(field)}, got {shown}", column_name, path, "dtype"
+            )
         element_type = arrow_type.value_type
         _check_type(node.element, element_type, str(element_type), column_name, f"{path}[]", strict)
     elif isinstance(node, StructOf):
         if not pa.types.is_struct(arrow_type):
-            raise nested_error(f"expected {format_field(field)}, got {shown}", column_name, path)
+            raise nested_error(
+                f"expected {format_field(field)}, got {shown}", column_name, path, "dtype"
+            )
         actual = {
             arrow_type.field(i).name: arrow_type.field(i).type for i in range(arrow_type.num_fields)
         }
@@ -111,12 +116,15 @@ def _check_type(
                     f"missing struct field '{name}' (found fields: {list(actual)})",
                     column_name,
                     path,
+                    "missing",
                 )
             sub_type = actual[name]
             _check_type(sub, sub_type, str(sub_type), column_name, f"{path}.{name}", strict)
         extra = sorted(set(actual) - set(node.fields))
         if strict and extra:
-            raise nested_error(f"Strict mode: unexpected struct fields {extra}", column_name, path)
+            raise nested_error(
+                f"Strict mode: unexpected struct fields {extra}", column_name, path, "strict"
+            )
     else:
         _check_scalar_type(node, arrow_type, shown, column_name, path)
 
@@ -131,7 +139,7 @@ def _check_scalar_type(
     if expected not in _ARROW_PREDICATES:
         raise nested_error(f"unsupported type: {name}", column_name, path)
     if not _matches(arrow_type, _ARROW_PREDICATES[expected]):
-        raise nested_error(f"expected {name}, got {shown}", column_name, path)
+        raise nested_error(f"expected {name}, got {shown}", column_name, path, "dtype")
 
 
 def _raise_for_positions(
@@ -141,16 +149,43 @@ def _raise_for_positions(
     column: Any,
     column_name: str,
     path: str,
+    check: str,
+    invalid: Any = None,
 ) -> NoReturn:
-    """Raise for the values found at row ``positions``, showing the whole rows as samples."""
+    """
+    Raise for the values found at row ``positions``, showing the whole rows as samples.
+
+    ``invalid`` holds the Arrow values that failed, one per position, for the failure
+    cases; they are null values if not given.
+    """
     invalid_positions: list[int] = np.unique(positions).tolist()
     samples: list[tuple[Any, ...]] = [
         (_to_python_scalar(series.index[pos]), column[pos].as_py())
         for pos in invalid_positions[:MAX_SAMPLE_SIZE]
     ]
+
     raise ValidationError.new_with_samples(
-        column_name, message, samples, len(invalid_positions), path=nested_path(column_name, path)
+        column_name,
+        message,
+        samples,
+        len(invalid_positions),
+        path=nested_path(column_name, path),
+        check=check,
+        failures=_row_values(series, positions, invalid),
     )
+
+
+def _row_values(series: pd.Series, positions: npt.NDArray[np.intp], values: Any) -> Failures:
+    """The row label of each position with the Arrow value found there, or None if no values."""
+
+    def failures() -> list[tuple[Any, Any]]:
+        found = [None] * len(positions) if values is None else values.to_pylist()
+        return [
+            (_to_python_scalar(series.index[pos]), value)
+            for pos, value in zip(positions.tolist(), found)
+        ]
+
+    return failures
 
 
 def _check_values(
@@ -182,6 +217,7 @@ def _check_values(
                 column,
                 column_name,
                 path,
+                "nullable",
             )
         keep = ~is_null
         values = values.filter(pa.array(keep))
@@ -231,6 +267,8 @@ def _check_values(
                 column,
                 column_name,
                 path,
+                "literal",
+                values.filter(pa.array(invalid)),
             )
 
     # After the nested values are checked, so Custom never sees nulls or values of the wrong
@@ -238,7 +276,16 @@ def _check_values(
     for validator in field.validators:
         violation = _find_nested_violation(node, values, validator, column_name, path)
         if violation is not None:
-            _raise_violation(violation, values, positions, series, column, column_name, path)
+            _raise_violation(
+                violation,
+                check_name(validator),
+                values,
+                positions,
+                series,
+                column,
+                column_name,
+                path,
+            )
 
 
 def _select_positions(
@@ -299,6 +346,7 @@ def _find_nested_violation(
 
 def _raise_violation(
     violation: Violation,
+    check: str,
     values: Any,
     positions: Callable[[], npt.NDArray[np.intp]],
     series: pd.Series,
@@ -325,6 +373,8 @@ def _raise_violation(
         violation.format_value,
         column_name,
         path,
+        check,
+        _row_values(series, invalid_positions, invalid_values),
     )
 
 

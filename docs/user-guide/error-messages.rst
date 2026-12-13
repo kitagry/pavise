@@ -390,6 +390,76 @@ Some checks only make sense once others pass, so they are skipped after a failur
   ``pavise.polars.collect_all`` / ``collect_all_async``. Those collect several LazyFrames
   at once and raise the errors of the first result that fails.
 
+Failure Cases
+-------------
+
+The message shows a few sample rows for people to read. For programs, such as a log, an
+alert or a data quality dashboard, every error also has ``failure_cases``: a list of
+``FailureCase`` with the column, the check that failed, and every failing row and value.
+
+.. code-block:: python
+
+   from typing import Annotated, Protocol
+
+   import pandas as pd
+
+   from pavise.exceptions import ValidationError
+   from pavise.pandas import DataFrame
+   from pavise.validators import Ge
+
+   class User(Protocol):
+       name: str
+       age: Annotated[int, Ge(0)]
+
+   df = pd.DataFrame({"name": ["a", None, "c"], "age": [10, -1, -2]})
+
+   try:
+       DataFrame[User](df, fail_fast=False)
+   except ValidationError as e:
+       for case in e.failure_cases:
+           print(case)
+
+Output:
+
+.. example-output
+
+.. code-block:: text
+
+   FailureCase(column='name', path=None, check='nullable', row=1, value=None)
+   FailureCase(column='age', path=None, check='Ge(value=0)', row=1, value=-1)
+   FailureCase(column='age', path=None, check='Ge(value=0)', row=2, value=-2)
+
+Each ``FailureCase`` has:
+
+* ``column``: the column that failed, or ``None`` for a check of the whole DataFrame
+* ``path``: where inside a List or Struct column the failure is, such as ``tags[]``
+* ``check``: the check that failed. A validator is named as written in the schema, such
+  as ``Ge(value=0)`` (a ``Custom`` validator by its message: ``Custom('must be positive')``).
+  The other checks are ``missing``, ``duplicate_column``, ``dtype``, ``nullable``,
+  ``literal``, ``strict`` (the extra column is the ``value``), ``index_name``, ``coerce``,
+  ``unique_key('user_id', 'date')``, ``dataframe_check('start_before_end')`` and ``schema``
+  (the schema cannot be applied, such as an unsupported type)
+* ``row``: the index label on pandas (the position for a check of the index itself), the
+  row number on polars
+* ``value``: the value that failed. For a unique key, the key; for a
+  ``@dataframe_check``, the row's schema columns as a dict
+
+A failure of a whole column or DataFrame, such as a missing column, has one
+``FailureCase`` whose ``row`` and ``value`` are ``None``.
+
+Unlike the samples in the message, ``failure_cases`` holds every failing row. It is
+built when it is first read, so the error keeps the data it was raised on until then.
+To turn it into a DataFrame:
+
+.. code-block:: python
+
+   from dataclasses import asdict
+
+   try:
+       DataFrame[User](df, fail_fast=False)
+   except ValidationError as e:
+       report = pd.DataFrame([asdict(case) for case in e.failure_cases])
+
 Performance Notes
 -----------------
 

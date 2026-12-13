@@ -23,8 +23,8 @@ from pavise._bounds import (
     temporal_kind,
 )
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
-from pavise._violation import Violation, with_length
-from pavise.exceptions import ValidationError
+from pavise._violation import Violation, check_name, with_length
+from pavise.exceptions import Failures, ValidationError
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
 # Maximum number of invalid sample values to show in error messages
@@ -83,7 +83,13 @@ def apply_validator(series: "pl.Series", validator: Any, col_name: str) -> None:
         return
     samples, total_invalid = get_invalid_samples(series, violation.mask)
     raise ValidationError.new_with_samples(
-        col_name, violation.message, samples, total_invalid, violation.format_value
+        col_name,
+        violation.message,
+        samples,
+        total_invalid,
+        violation.format_value,
+        check=check_name(validator),
+        failures=invalid_values(series, violation.mask),
     )
 
 
@@ -94,6 +100,15 @@ def find_violation(series: "pl.Series", validator: Any, col_name: str) -> Violat
     Raises:
         ValidationError: if the validator cannot be applied to the series at all
     """
+    try:
+        return _find_violation(series, validator, col_name)
+    except ValidationError as e:
+        # Such as a bound on a column of strings: the validator fails as a whole
+        e.check = check_name(validator)
+        raise
+
+
+def _find_violation(series: "pl.Series", validator: Any, col_name: str) -> Violation | None:
     if isinstance(validator, BOUND_VALIDATORS):
         require_orderable_dtype(series.dtype, validator, col_name)
 
@@ -179,6 +194,13 @@ def get_invalid_samples(
     return samples, total_invalid
 
 
+def invalid_values(series: "pl.Series", invalid_mask: "pl.Series") -> Failures:
+    """Every value ``invalid_mask`` marks, with its row number, read only when called."""
+    return lambda: list(
+        zip(invalid_mask.arg_true().to_list(), series.filter(invalid_mask).to_list())
+    )
+
+
 def require_orderable_dtype(dtype: "pl.DataType", validator: Any, col_name: str) -> None:
     """Reject dtypes that cannot be meaningfully ordered against a bound."""
     # Utf8 would otherwise be compared with the bound as strings and silently pass
@@ -187,6 +209,7 @@ def require_orderable_dtype(dtype: "pl.DataType", validator: Any, col_name: str)
     raise ValidationError(
         f"{type(validator).__name__} requires a numeric or temporal column, got {dtype}",
         column_name=col_name,
+        check=check_name(validator),
     )
 
 
