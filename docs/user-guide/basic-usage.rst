@@ -157,6 +157,11 @@ is taken from the return annotation, so ``DataFrame[ReadOnlyOptionalScore](df)``
 a return annotation, or with a setter, raises ``ValidationError``. In a dataclass schema a
 property is computed from the fields and is not a column.
 
+Any other member of a ``Protocol`` schema, such as a method, a ``functools.cached_property``,
+a ``classmethod`` or an attribute assigned without an annotation, raises ``ValidationError``:
+type checkers would require it of every schema passed in, but no column can provide it.
+Dunder methods such as ``__repr__`` are allowed.
+
 `PEP 767 <https://peps.python.org/pep-0767/>`_ proposes ``ReadOnly`` for attributes of a
 ``Protocol``. Once type checkers support it, Pavise will accept ``ReadOnly[...]`` column
 annotations as another way to write a read-only column.

@@ -820,3 +820,14 @@ def test_property_is_a_read_only_column():
         DataFrame[ReadOnlyScore](pl.DataFrame({"name": ["a"]}))
     with pytest.raises(ValidationError, match="score"):
         DataFrame[ReadOnlyScore](pl.DataFrame({"score": ["high"], "name": ["a"]}))
+
+
+class MethodSchema(Protocol):
+    score: int
+
+    def doubled(self) -> int: ...
+
+
+def test_protocol_method_is_rejected():
+    with pytest.raises(ValidationError, match="member 'doubled' is a method"):
+        DataFrame[MethodSchema](pl.DataFrame({"score": [1]}))

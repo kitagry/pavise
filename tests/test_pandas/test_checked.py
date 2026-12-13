@@ -106,3 +106,10 @@ def test_checked_samples_rows_beside_duplicated_column_outside_schema():
         "\n\nSample invalid values (showing first 1 of 1):"
         "\n  Row 0: {'id': 1, 'start_at': 5, 'end_at': 3}"
     )
+
+
+def test_markers_are_no_members_of_the_schema():
+    """UniqueKeys and Checked add members of their own to the Protocol, which are no columns"""
+    df = pd.DataFrame({"id": [1], "start_at": [1], "end_at": [2]})
+
+    DataFrame[StrictEvent](df)
