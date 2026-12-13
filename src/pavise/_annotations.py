@@ -8,6 +8,7 @@ into a tree of ``Field`` nodes, which each backend compares with its nested dtyp
 from __future__ import annotations
 
 import dataclasses
+import functools
 import sys
 import types
 import typing
@@ -207,19 +208,62 @@ def _protocol_columns(schema: type) -> dict[str, tuple[Any, bool]]:
     # A property is a member of the Protocol for type checkers too, a read-only one. In a
     # class that is no Protocol, type checkers do not compare members structurally.
     if is_protocol(schema):
-        for name, prop in _properties(schema).items():
-            hints[name] = _property_column_type(name, prop, schema)
+        declarations = _nearest_declarations(schema)
+        _reject_members_that_are_no_columns(schema, declarations)
+        for name, declaration in declarations.items():
+            if isinstance(declaration, property):
+                hints[name] = _property_column_type(name, declaration, schema)
     return {name: _column(name, hint) for name, hint in hints.items()}
 
 
-def _properties(schema: type) -> dict[str, property]:
-    """The properties of ``schema`` that no annotation of a subclass redeclares."""
-    properties: dict[str, property] = {}
+_ANNOTATION = object()
+
+
+def _nearest_declarations(schema: type) -> dict[str, Any]:
+    """Each name declared on ``schema`` or its bases, mapped to the declaration that wins.
+
+    A subclass's declaration wins over a base's, as for type checkers. It is the value set in
+    the class body, or ``_ANNOTATION`` for an annotation, whose value is only its default.
+    """
+    declarations: dict[str, Any] = {}
     for cls in reversed(schema.__mro__):
-        for name in own_annotation_names(cls):
-            properties.pop(name, None)
-        properties.update(own_properties(cls))
-    return properties
+        annotated = set(own_annotation_names(cls))
+        declarations.update(dict.fromkeys(annotated, _ANNOTATION))
+        declarations.update(
+            (name, value)
+            for name, value in vars(cls).items()
+            if name not in annotated or isinstance(value, property)
+        )
+    return declarations
+
+
+def _reject_members_that_are_no_columns(schema: type, declarations: Mapping[str, Any]) -> None:
+    """Raise for a member of a Protocol, such as a method, that no column can provide.
+
+    Type checkers require it of every schema passed where ``schema`` is expected, so ignoring
+    it would let the schema claim more than what is validated. Dunder members are left out,
+    as are those of the UniqueKeys and Checked markers.
+    """
+    for name in sorted(typing_extensions.get_protocol_members(schema)):
+        if name.startswith("__") and name.endswith("__"):
+            continue
+        declaration = declarations.get(name, _ANNOTATION)
+        if declaration is _ANNOTATION or isinstance(declaration, property):
+            continue
+        # The name is in the message too, as a struct field's error is reported at the column
+        raise ValidationError(
+            f"member {name!r} is {_member_kind(declaration)}, which cannot be a column; "
+            "declare columns with an annotation or a property",
+            column_name=name,
+        )
+
+
+def _member_kind(declaration: Any) -> str:
+    if isinstance(declaration, types.FunctionType):
+        return "a method"
+    if isinstance(declaration, (classmethod, staticmethod, functools.cached_property)):
+        return f"a {type(declaration).__name__}"
+    return "an attribute without an annotation"
 
 
 def own_properties(cls: type) -> dict[str, property]:

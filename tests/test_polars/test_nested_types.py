@@ -807,3 +807,18 @@ def test_struct_property_is_a_field() -> None:
     DataFrame[ReadOnlyEventSchema](pl.DataFrame({"event": [{"event_id": 1}]}))
     with pytest.raises(ValidationError, match="event_id"):
         DataFrame[ReadOnlyEventSchema](pl.DataFrame({"event": [{"other": 1}]}))
+
+
+class EventWithMethod(Protocol):
+    event_id: int
+
+    def label(self) -> str: ...
+
+
+class EventWithMethodSchema(Protocol):
+    event: EventWithMethod
+
+
+def test_struct_method_is_rejected() -> None:
+    with pytest.raises(ValidationError, match=r"Column 'event': member 'label' is a method"):
+        DataFrame[EventWithMethodSchema](pl.DataFrame({"event": [{"event_id": 1}]}))

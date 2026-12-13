@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from functools import cached_property
 from typing import Annotated, Any, ClassVar, Literal, Optional, Protocol, TypedDict, Union, cast
 
 import pandas as pd
@@ -1316,3 +1317,113 @@ def test_property_of_a_dataclass_is_not_a_column():
             return self.a * 2
 
     DataFrame[Schema](pd.DataFrame({"a": [1]}))
+
+
+class MethodSchema(Protocol):
+    score: int
+
+    def doubled(self) -> int: ...
+
+
+class CachedPropertySchema(Protocol):
+    @cached_property
+    def score(self) -> int: ...
+
+
+class ClassMethodSchema(Protocol):
+    score: int
+
+    @classmethod
+    def build(cls) -> int: ...
+
+
+class StaticMethodSchema(Protocol):
+    score: int
+
+    @staticmethod
+    def build() -> int: ...
+
+
+class AssignedSchema(Protocol):
+    score: int
+    unit = "points"
+
+
+@pytest.mark.parametrize(
+    ("schema", "member", "kind"),
+    [
+        pytest.param(MethodSchema, "doubled", "a method", id="method"),
+        pytest.param(CachedPropertySchema, "score", "a cached_property", id="cached_property"),
+        pytest.param(ClassMethodSchema, "build", "a classmethod", id="classmethod"),
+        pytest.param(StaticMethodSchema, "build", "a staticmethod", id="staticmethod"),
+        pytest.param(
+            AssignedSchema, "unit", "an attribute without an annotation", id="unannotated"
+        ),
+    ],
+)
+def test_protocol_member_that_is_no_annotation_or_property_is_rejected(
+    schema: type, member: str, kind: str
+):
+    """Type checkers require such a member, but no column can provide it"""
+    message = rf"Column '{member}': member '{member}' is {kind}, .*annotation or a property"
+    with pytest.raises(ValidationError, match=message):
+        DataFrame[schema](pd.DataFrame({"score": [1]}))
+
+
+class MethodBase(Protocol):
+    def doubled(self) -> int: ...
+
+
+class InheritedMethodSchema(MethodBase, Protocol):
+    score: int
+
+
+def test_protocol_member_of_a_base_protocol_is_rejected():
+    with pytest.raises(ValidationError, match="doubled"):
+        DataFrame[InheritedMethodSchema](pd.DataFrame({"score": [1]}))
+
+
+# Type checkers reject these overrides, but they read the member as the subclass declares it
+class MethodOverridesColumn(MutableBase, Protocol):
+    def score(self) -> float: ...  # pyright: ignore[reportIncompatibleVariableOverride]
+
+
+class MethodOverridesProperty(ReadOnlyBase, Protocol):
+    def score(self) -> float: ...  # pyright: ignore[reportIncompatibleMethodOverride]
+
+
+class CachedPropertyOverridesColumn(MutableBase, Protocol):
+    @cached_property
+    def score(self) -> float: ...  # pyright: ignore[reportIncompatibleVariableOverride]
+
+
+@pytest.mark.parametrize(
+    "schema", [MethodOverridesColumn, MethodOverridesProperty, CachedPropertyOverridesColumn]
+)
+def test_subclass_member_that_is_no_column_overrides_a_column(schema: type):
+    with pytest.raises(ValidationError, match="member 'score'"):
+        DataFrame[schema](pd.DataFrame({"score": [1.5]}))
+
+
+def test_dunder_members_of_a_protocol_are_allowed():
+    class Schema(Protocol):
+        score: int
+
+        def __repr__(self) -> str: ...
+
+    DataFrame[Schema](pd.DataFrame({"score": [1]}))
+
+
+def test_methods_of_a_dataclass_schema_are_allowed():
+    @dataclass
+    class Schema:
+        score: int
+
+        def doubled(self) -> int:
+            return self.score * 2
+
+        @cached_property
+        def tripled(self) -> int:
+            return self.score * 3
+
+    DataFrame[Schema](pd.DataFrame({"score": [1]}))
