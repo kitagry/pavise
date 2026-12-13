@@ -792,3 +792,18 @@ class SourcedEventSchema(Protocol):
 def test_struct_class_variable_is_not_a_field() -> None:
     df = pl.DataFrame({"event": [{"event_id": 1}]})
     DataFrame[SourcedEventSchema](df)
+
+
+class ReadOnlyEvent(Protocol):
+    @property
+    def event_id(self) -> int: ...
+
+
+class ReadOnlyEventSchema(Protocol):
+    event: ReadOnlyEvent
+
+
+def test_struct_property_is_a_field() -> None:
+    DataFrame[ReadOnlyEventSchema](pl.DataFrame({"event": [{"event_id": 1}]}))
+    with pytest.raises(ValidationError, match="event_id"):
+        DataFrame[ReadOnlyEventSchema](pl.DataFrame({"event": [{"other": 1}]}))

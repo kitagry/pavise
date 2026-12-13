@@ -197,12 +197,64 @@ def schema_columns(schema: type) -> dict[str, tuple[Any, bool]]:
 
 
 def _protocol_columns(schema: type) -> dict[str, tuple[Any, bool]]:
-    hints = get_type_hints(schema, include_extras=True)
-    # Left out as dataclasses.fields() leaves it out. Inside Annotated too, which type checkers
-    # read as a ClassVar although a dataclass would make it a field.
-    return {
-        name: _column(name, hint) for name, hint in hints.items() if not _is_class_variable(hint)
+    # A ClassVar is left out as dataclasses.fields() leaves it out. Inside Annotated too, which
+    # type checkers read as a ClassVar although a dataclass would make it a field.
+    hints = {
+        name: hint
+        for name, hint in get_type_hints(schema, include_extras=True).items()
+        if not _is_class_variable(hint)
     }
+    # A property is a member of the Protocol for type checkers too, a read-only one. In a
+    # class that is no Protocol, type checkers do not compare members structurally.
+    if is_protocol(schema):
+        for name, prop in _properties(schema).items():
+            hints[name] = _property_column_type(name, prop, schema)
+    return {name: _column(name, hint) for name, hint in hints.items()}
+
+
+def _properties(schema: type) -> dict[str, property]:
+    """The properties of ``schema`` that no annotation of a subclass redeclares."""
+    properties: dict[str, property] = {}
+    for cls in reversed(schema.__mro__):
+        for name in own_annotation_names(cls):
+            properties.pop(name, None)
+        properties.update(own_properties(cls))
+    return properties
+
+
+def own_properties(cls: type) -> dict[str, property]:
+    """Properties defined in the body of ``cls`` itself."""
+    return {name: value for name, value in vars(cls).items() if isinstance(value, property)}
+
+
+def own_annotation_names(cls: type) -> list[str]:
+    """Names annotated in the body of ``cls`` itself, without evaluating the annotations."""
+    if sys.version_info >= (3, 14):
+        import annotationlib
+
+        return list(annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF))
+    return list(cls.__dict__.get("__annotations__", {}))
+
+
+def _property_column_type(name: str, prop: property, schema: type) -> Any:
+    # A setter would make the column mutable, which an annotation already declares
+    if prop.fset is not None:
+        raise ValidationError(
+            "a property with a setter cannot be a column; declare the column with an annotation",
+            column_name=name,
+        )
+    try:
+        hint = get_type_hints(prop.fget, include_extras=True).get("return")
+    except (NameError, TypeError):
+        # Like a dataclass field, a name local to a function is resolved in the schema's module
+        hint = getattr(prop.fget, "__annotations__", {}).get("return")
+    if hint is None:
+        raise ValidationError(
+            "a property needs a return annotation to be a column", column_name=name
+        )
+    if isinstance(hint, str):
+        hint = _resolve_forward_reference(hint, name, schema)
+    return hint
 
 
 def _is_class_variable(hint: Any) -> bool:

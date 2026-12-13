@@ -315,7 +315,8 @@ def test_unique_keys_rejects_a_key_that_is_not_a_dataclass_column(schema: type, 
 
     assert str(exc_info.value) == (
         f"UniqueKeys: column {column!r} is not in schema {schema.__name__}; "
-        "ClassVar, InitVar and annotations of non-dataclass bases are not columns"
+        "ClassVar, InitVar, properties outside a Protocol and annotations of non-dataclass "
+        "bases are not columns"
     )
 
 

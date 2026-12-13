@@ -126,6 +126,41 @@ When the schemas come from different places, either use the same schema on both 
 
 ``cast`` does not validate anything; validate the DataFrame at runtime if you are not sure.
 
+.. _read-only-columns:
+
+Read-only Columns
+~~~~~~~~~~~~~~~~~
+
+A function that only reads a column can declare it as a ``property``. Type checkers compare a
+read-only attribute covariantly, so a DataFrame whose column has a narrower type is accepted:
+``int`` where ``float`` or ``int | None`` is expected, and a struct with extra fields where a
+struct with fewer fields is expected.
+
+.. code-block:: python
+
+   class IntScore(Protocol):
+       score: int
+
+   class ReadOnlyOptionalScore(Protocol):
+       @property
+       def score(self) -> int | None: ...
+
+   def process_scores(df: DataFrame[ReadOnlyOptionalScore]) -> None:
+       pass
+
+   int_scores = DataFrame[IntScore](pd.DataFrame({"score": [1, 2]}))
+   process_scores(int_scores)  # OK: "score" is read-only
+
+At runtime a property is a column like an annotated attribute: its type, validators included,
+is taken from the return annotation, so ``DataFrame[ReadOnlyOptionalScore](df)`` raises
+``ValidationError`` when ``score`` is missing or is not an integer column. A property without
+a return annotation, or with a setter, raises ``ValidationError``. In a dataclass schema a
+property is computed from the fields and is not a column.
+
+`PEP 767 <https://peps.python.org/pep-0767/>`_ proposes ``ReadOnly`` for attributes of a
+``Protocol``. Once type checkers support it, Pavise will accept ``ReadOnly[...]`` column
+annotations as another way to write a read-only column.
+
 Backend Selection
 -----------------
 
