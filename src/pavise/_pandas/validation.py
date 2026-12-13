@@ -651,7 +651,7 @@ def _check_column_type(
     if column.nested:
         field = nested_column_field(schema, col_name, column)
         if not (is_optional and _is_untyped_all_null(col_series)):
-            check_nested_column(field, col_series, col_name, strict)
+            check_nested_column(field, col_series, col_name, strict, errors)
         return
 
     if isinstance(base_type, pd.api.extensions.ExtensionDtype):
