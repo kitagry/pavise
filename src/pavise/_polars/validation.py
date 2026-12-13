@@ -362,7 +362,7 @@ def validate_lazyframe_schema(
             continue
         with errors.check(col_name):
             _check_lazyframe_column_exists(lf_schema, col_name)
-            _check_lazyframe_column_type(lf_schema, col_name, column, schema, strict)
+            _check_lazyframe_column_type(lf_schema, col_name, column, schema, strict, errors)
 
     if strict:
         schema_cols = set(expected_cols.keys())
@@ -382,7 +382,12 @@ def _check_lazyframe_column_exists(lf_schema: pl.Schema, col_name: str) -> None:
 
 
 def _check_lazyframe_column_type(
-    lf_schema: pl.Schema, col_name: str, column: SchemaColumn, schema: type, strict: bool
+    lf_schema: pl.Schema,
+    col_name: str,
+    column: SchemaColumn,
+    schema: type,
+    strict: bool,
+    errors: ErrorCollector,
 ) -> None:
     """Check if a column has the expected type (schema-level only, no value validation)."""
     base_type, validators = column.base_type, column.validators
@@ -391,7 +396,7 @@ def _check_lazyframe_column_type(
 
     if column.nested:
         field = nested_column_field(schema, col_name, column)
-        check_nested_dtype(field, col_dtype, col_name, strict)
+        check_nested_dtype(field, col_dtype, col_name, strict, errors)
         return
 
     # Orderability depends only on the dtype, so reject it here instead of waiting for collect()
@@ -526,8 +531,8 @@ def _check_column_type(
 
     if column.nested:
         field = nested_column_field(schema, col_name, column)
-        check_nested_dtype(field, series.dtype, col_name, strict)
-        check_nested_values(field, series, col_name)
+        check_nested_dtype(field, series.dtype, col_name, strict, errors)
+        check_nested_values(field, series, col_name, errors)
         return
 
     if is_dtype_annotation(base_type):

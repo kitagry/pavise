@@ -377,7 +377,11 @@ Some checks only make sense once others pass, so they are skipped after a failur
   type check.
 * ``@dataframe_check`` functions, which may read any column, run only if every column
   passed the type check.
-* A List or Struct column reports the first error found inside it.
+* Inside a List or Struct column, each path (such as ``address.zip`` or ``tags[]``) is
+  checked like a column: a path of the wrong type skips the values below it, and nulls or
+  values outside a ``Literal`` skip the validators at that path. The validators of a List
+  or Struct, such as a ``Custom`` on ``address``, run only if every path below it passed
+  these checks, since they read the values below.
 
 ``fail_fast`` is accepted everywhere validation runs:
 

@@ -21,6 +21,7 @@ from pavise._annotations import (
     nested_path,
     nested_violation_error,
 )
+from pavise._errors import ErrorCollector
 from pavise._pandas.validator_impl import MAX_SAMPLE_SIZE, _to_python_scalar, find_violation
 from pavise._violation import Violation, check_name, with_length
 from pavise.exceptions import Failures, ValidationError
@@ -60,8 +61,15 @@ def _matches(arrow_type: Any, predicate_names: tuple[str, ...]) -> bool:
     return any(getattr(pa.types, name, lambda _: False)(arrow_type) for name in predicate_names)
 
 
-def check_nested_column(field: Field, series: pd.Series, column_name: str, strict: bool) -> None:
-    """Check a List or Struct column's dtype level by level, then its values."""
+def check_nested_column(
+    field: Field, series: pd.Series, column_name: str, strict: bool, errors: ErrorCollector
+) -> None:
+    """
+    Check a List or Struct column's dtype level by level, then its values.
+
+    When ``errors`` does not fail fast, each path is checked on its own, as columns are: a
+    path of the wrong type skips the values below it.
+    """
     arrow_type = getattr(series.dtype, "pyarrow_dtype", None)
     if arrow_type is None:
         raise ValidationError(
@@ -69,7 +77,9 @@ def check_nested_column(field: Field, series: pd.Series, column_name: str, stric
             column_name=column_name,
             check="dtype",
         )
-    _check_type(field, arrow_type, str(series.dtype), column_name, column_name, strict)
+    _check_type(field, arrow_type, str(series.dtype), column_name, column_name, strict, errors)
+    if errors.path_failed(column_name, column_name):
+        return
 
     import pyarrow as pa
 
@@ -77,12 +87,25 @@ def check_nested_column(field: Field, series: pd.Series, column_name: str, stric
     if isinstance(values, pa.ChunkedArray):
         values = values.combine_chunks()
     _check_values(
-        field, values, lambda: np.arange(len(series)), series, values, column_name, column_name
+        field,
+        values,
+        lambda: np.arange(len(series)),
+        series,
+        values,
+        column_name,
+        column_name,
+        errors,
     )
 
 
 def _check_type(
-    field: Field, arrow_type: Any, shown: str, column_name: str, path: str, strict: bool
+    field: Field,
+    arrow_type: Any,
+    shown: str,
+    column_name: str,
+    path: str,
+    strict: bool,
+    errors: ErrorCollector,
 ) -> None:
     """Compare ``arrow_type`` with ``field``; ``shown`` is how the type reads in errors."""
     import pyarrow as pa
@@ -95,16 +118,21 @@ def _check_type(
     node = field.node
     if isinstance(node, ListOf):
         if not _matches(arrow_type, _LIST_PREDICATES):
-            raise nested_error(
+            error = nested_error(
                 f"expected {format_field(field)}, got {shown}", column_name, path, "dtype"
             )
+            return errors.reject(error, column_name, path)
         element_type = arrow_type.value_type
-        _check_type(node.element, element_type, str(element_type), column_name, f"{path}[]", strict)
+        element_path = f"{path}[]"
+        _check_type(
+            node.element, element_type, str(element_type), column_name, element_path, strict, errors
+        )
     elif isinstance(node, StructOf):
         if not pa.types.is_struct(arrow_type):
-            raise nested_error(
+            error = nested_error(
                 f"expected {format_field(field)}, got {shown}", column_name, path, "dtype"
             )
+            return errors.reject(error, column_name, path)
         actual = {
             arrow_type.field(i).name: arrow_type.field(i).type for i in range(arrow_type.num_fields)
         }
@@ -112,21 +140,25 @@ def _check_type(
             if name not in actual:
                 if sub.not_required:
                     continue
-                raise nested_error(
+                error = nested_error(
                     f"missing struct field '{name}' (found fields: {list(actual)})",
                     column_name,
                     path,
                     "missing",
                 )
+                errors.reject(error, column_name, f"{path}.{name}")
+                continue
             sub_type = actual[name]
-            _check_type(sub, sub_type, str(sub_type), column_name, f"{path}.{name}", strict)
+            _check_type(sub, sub_type, str(sub_type), column_name, f"{path}.{name}", strict, errors)
         extra = sorted(set(actual) - set(node.fields))
         if strict and extra:
-            raise nested_error(
+            error = nested_error(
                 f"Strict mode: unexpected struct fields {extra}", column_name, path, "strict"
             )
+            errors.reject(error, column_name)
     else:
-        _check_scalar_type(node, arrow_type, shown, column_name, path)
+        with errors.check(column_name, path):
+            _check_scalar_type(node, arrow_type, shown, column_name, path)
 
 
 def _check_scalar_type(
@@ -196,38 +228,46 @@ def _check_values(
     column: Any,
     column_name: str,
     path: str,
-) -> None:
+    errors: ErrorCollector,
+) -> bool:
     """
     Check nulls, Literal values and validators of ``values``, the Arrow values at ``path``.
 
     ``positions`` returns the row position each value comes from, so errors can show the whole
     row (``column`` is the column as an Arrow array, ``series`` gives the row labels). It is
     called only to raise, since building the positions costs as much as checking the values.
+
+    Returns whether the type, nulls and Literal values at ``path`` and below all passed.
     """
     import pyarrow as pa
     import pyarrow.compute as pc
 
+    if errors.path_failed(column_name, path):
+        return False
     if values.null_count:
         is_null = values.is_null().to_numpy(zero_copy_only=False)
         if not field.nullable:
-            _raise_for_positions(
-                "is non-optional but contains null values",
-                positions()[is_null],
-                series,
-                column,
-                column_name,
-                path,
-                "nullable",
-            )
+            # As in a column, nulls leave out the validators here, but not the values below
+            with errors.check(column_name, path):
+                _raise_for_positions(
+                    "is non-optional but contains null values",
+                    positions()[is_null],
+                    series,
+                    column,
+                    column_name,
+                    path,
+                    "nullable",
+                )
         keep = ~is_null
         values = values.filter(pa.array(keep))
         positions = _select_positions(positions, keep)
     if pa.types.is_null(values.type):
-        return
+        return not errors.path_failed(column_name, path)
 
     node = field.node
+    passed_below = True
     if isinstance(node, ListOf):
-        _check_values(
+        passed_below = _check_values(
             node.element,
             pc.call_function("list_flatten", [values]),
             _list_element_positions(positions, values),
@@ -235,12 +275,13 @@ def _check_values(
             column,
             column_name,
             f"{path}[]",
+            errors,
         )
     elif isinstance(node, StructOf):
         present = {values.type.field(i).name for i in range(values.type.num_fields)}
         for name, sub in node.fields.items():
             if name in present:
-                _check_values(
+                passed = _check_values(
                     sub,
                     pc.call_function(
                         "struct_field",
@@ -252,30 +293,39 @@ def _check_values(
                     column,
                     column_name,
                     f"{path}.{name}",
+                    errors,
                 )
-    elif get_origin(node.type) is Literal:
+            else:
+                passed = not errors.path_failed(column_name, f"{path}.{name}")
+            passed_below = passed_below and passed
+    elif get_origin(node.type) is Literal and not errors.path_failed(column_name, path):
         allowed = get_args(node.type)
         non_null = [v for v in allowed if v is not None]
         value_set = pa.array(non_null) if non_null else pa.array([], type=values.type)
         in_set = pc.call_function("is_in", [values], pc.SetLookupOptions(value_set))
         invalid = ~in_set.to_numpy(zero_copy_only=False)
         if invalid.any():
-            _raise_for_positions(
-                f"expected one of {allowed}, got invalid values",
-                positions()[invalid],
-                series,
-                column,
-                column_name,
-                path,
-                "literal",
-                values.filter(pa.array(invalid)),
-            )
+            with errors.check(column_name, path):
+                _raise_for_positions(
+                    f"expected one of {allowed}, got invalid values",
+                    positions()[invalid],
+                    series,
+                    column,
+                    column_name,
+                    path,
+                    "literal",
+                    values.filter(pa.array(invalid)),
+                )
 
     # After the nested values are checked, so Custom never sees nulls or values of the wrong
     # kind that the annotation rejects
+    if not passed_below or errors.path_failed(column_name, path):
+        return False
     for validator in field.validators:
-        violation = _find_nested_violation(node, values, validator, column_name, path)
-        if violation is not None:
+        with errors.check():
+            violation = _find_nested_violation(node, values, validator, column_name, path)
+            if violation is None:
+                continue
             _raise_violation(
                 violation,
                 check_name(validator),
@@ -286,6 +336,7 @@ def _check_values(
                 column_name,
                 path,
             )
+    return True
 
 
 def _select_positions(

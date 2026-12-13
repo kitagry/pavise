@@ -13,9 +13,12 @@ class ErrorCollector:
         self.fail_fast = fail_fast
         self.errors: list[ValidationError] = []
         self.failed_columns: set[str] = set()
+        # (column, path) inside List and Struct columns whose type, nulls or Literal values
+        # failed, so the checks that would read those values can be left out
+        self.failed_paths: set[tuple[str | None, str]] = set()
 
     @contextmanager
-    def check(self, column: str | None = None) -> Iterator[None]:
+    def check(self, column: str | None = None, path: str | None = None) -> Iterator[None]:
         """
         Run a check that may raise ValidationError, keeping the error if not failing fast.
 
@@ -30,6 +33,19 @@ class ErrorCollector:
             self.errors.append(error)
             if column is not None:
                 self.failed_columns.add(column)
+            if path is not None:
+                # Keyed by column too, since column 'a.b' and field 'b' of column 'a' share a path
+                self.failed_paths.add((column, path))
+
+    def reject(
+        self, error: ValidationError, column: str | None = None, path: str | None = None
+    ) -> None:
+        """Raise ``error`` when failing fast, or keep it as ``check`` does."""
+        with self.check(column, path):
+            raise error
+
+    def path_failed(self, column: str, path: str) -> bool:
+        return (column, path) in self.failed_paths
 
     def raise_errors(self) -> None:
         if self.errors:
