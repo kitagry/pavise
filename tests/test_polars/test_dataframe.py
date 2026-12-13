@@ -804,3 +804,19 @@ def test_class_variable_is_not_a_column():
     DataFrame[SourcedEvent](pl.DataFrame({"event_id": [1]}))
     with pytest.raises(ValidationError, match=r"unexpected columns \['source'\]"):
         DataFrame[SourcedEvent](pl.DataFrame({"event_id": [1], "source": ["web"]}), strict=True)
+
+
+class ReadOnlyScore(Protocol):
+    @property
+    def score(self) -> int: ...
+
+    name: str
+
+
+def test_property_is_a_read_only_column():
+    """A property is part of the Protocol for type checkers, so it is a column too"""
+    DataFrame[ReadOnlyScore](pl.DataFrame({"score": [1], "name": ["a"]}))
+    with pytest.raises(ValidationError, match="score"):
+        DataFrame[ReadOnlyScore](pl.DataFrame({"name": ["a"]}))
+    with pytest.raises(ValidationError, match="score"):
+        DataFrame[ReadOnlyScore](pl.DataFrame({"score": ["high"], "name": ["a"]}))

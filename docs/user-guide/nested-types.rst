@@ -123,8 +123,10 @@ fields.
    zip_users: DataFrame[ZipUser] = ...
    process_cities(zip_users)  # Type error: "address" is invariant because it is mutable
 
-To pass such a DataFrame, use the same struct schema on both sides, or ``typing.cast`` it as
-described in :ref:`column-types-must-match-exactly`.
+To pass such a DataFrame, use the same struct schema on both sides, ``typing.cast`` it as
+described in :ref:`column-types-must-match-exactly`, or, when the function only reads the
+column, declare it as a property (see :ref:`read-only-columns`): ``CityUser`` with
+``@property def address(self) -> CityAddress: ...`` accepts ``zip_users``.
 
 pydantic models, ``NamedTuple`` and generic schemas such as ``Box[int]`` cannot be used as
 structs, and Pavise raises ``ValidationError`` for them.

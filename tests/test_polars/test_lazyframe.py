@@ -431,3 +431,16 @@ class TestLazyFrameLiteralType:
         lf = pl.LazyFrame({"status": ["pending", "approved"], "priority": [1, 2]})
         result = LazyFrame[LiteralSchema](lf)
         assert isinstance(result, pl.LazyFrame)
+
+
+class ReadOnlyScore(Protocol):
+    @property
+    def score(self) -> int: ...
+
+    name: str
+
+
+def test_property_is_a_read_only_column():
+    """A property is part of the Protocol for type checkers, so it is a column too"""
+    with pytest.raises(ValidationError, match="score"):
+        LazyFrame[ReadOnlyScore](pl.LazyFrame({"name": ["a"]})).collect()

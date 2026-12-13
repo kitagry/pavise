@@ -127,10 +127,20 @@ class NonDataclassBaseKeyed(AnnotatedBase, UniqueKeys[Key[Literal["id"]]]):
     name: str
 
 
+@dataclass
+class PropertyKeyed(UniqueKeys[Key[Literal["kind"]]]):
+    id: int
+
+    @property
+    def kind(self) -> str:
+        return "user"
+
+
 @pytest.mark.parametrize(
     ("schema", "column"),
     [
         pytest.param(ClassVarKeyed, "kind", id="ClassVar"),
+        pytest.param(PropertyKeyed, "kind", id="dataclass-property"),
         pytest.param(InitVarKeyed, "check", id="InitVar"),
         pytest.param(ClassVarKeyedProtocol, "kind", id="Protocol-ClassVar"),
         pytest.param(future_annotations_schemas.KindKeyedUserData, "kind", id="string-ClassVar"),
@@ -145,13 +155,24 @@ def test_unique_keys_rejects_a_key_that_is_not_a_dataclass_column(schema: type, 
 
     assert str(exc_info.value) == (
         f"UniqueKeys: column {column!r} is not in schema {schema.__name__}; "
-        "ClassVar, InitVar and annotations of non-dataclass bases are not columns"
+        "ClassVar, InitVar, properties outside a Protocol and annotations of non-dataclass "
+        "bases are not columns"
     )
 
 
 def test_lazyframe_rejects_a_key_that_is_not_a_dataclass_column():
     with pytest.raises(ValueError, match="UniqueKeys: column 'kind' is not in schema"):
         LazyFrame[ClassVarKeyed](pl.LazyFrame({"id": [1, 2]}))
+
+
+class PropertyKeyedProtocol(UniqueKeys[Key[Literal["id"]]], Protocol):
+    @property
+    def id(self) -> int: ...
+
+
+def test_unique_keys_accepts_a_property_column():
+    with pytest.raises(ValidationError, match=r"Columns \('id',\) must be unique"):
+        DataFrame[PropertyKeyedProtocol](pl.DataFrame({"id": [1, 1]}))
 
 
 @dataclass

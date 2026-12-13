@@ -474,6 +474,19 @@ def test_schema_columns_leave_out_class_variables(schema: type, expected: list[s
     assert sorted(schema_columns(schema)) == expected
 
 
+class ScoredPlain:
+    score: int
+
+    @property
+    def doubled(self) -> int:
+        return self.score * 2
+
+
+def test_schema_columns_leave_out_properties_of_a_class_that_is_no_protocol():
+    """Only a Protocol's members are compared structurally, so only its properties are columns"""
+    assert list(schema_columns(ScoredPlain)) == ["score"]
+
+
 @pytest.mark.skipif(
     sys.version_info < (3, 14),
     reason="get_type_hints rejects a ClassVar in a TypedDict before Python 3.14",

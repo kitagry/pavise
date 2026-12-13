@@ -14,7 +14,6 @@ The actual evaluation is implemented in backend-specific modules:
 - _polars.validation for polars
 """
 
-import sys
 import types
 import typing
 import warnings
@@ -35,6 +34,8 @@ from typing import (
 )
 
 import typing_extensions
+
+from pavise._annotations import own_annotation_names, own_properties
 
 T = TypeVar("T", bound=type)
 
@@ -371,24 +372,16 @@ def unique(*columns: str) -> Callable[[T], T]:
 
 
 def _annotated_names(schema: type) -> list[str]:
-    """Names annotated on ``schema`` and its bases, base classes first, without evaluating
-    the annotations.
+    """Names annotated on ``schema`` and its bases, and its properties, base classes first,
+    without evaluating the annotations.
 
     Evaluating them could fail on forward references that only resolve after the
     decorator has run.
     """
     names: dict[str, None] = {}
     for cls in reversed(schema.__mro__):
-        if sys.version_info >= (3, 14):
-            import annotationlib
-
-            names.update(
-                dict.fromkeys(
-                    annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF)
-                )
-            )
-        else:
-            names.update(dict.fromkeys(cls.__dict__.get("__annotations__", {})))
+        names.update(dict.fromkeys(own_annotation_names(cls)))
+        names.update(dict.fromkeys(own_properties(cls)))
     return list(names)
 
 
@@ -400,10 +393,11 @@ _KEYS_CHECKED: "weakref.WeakSet[type]" = weakref.WeakSet()
 def check_key_columns(schema: type, columns: Collection[str]) -> None:
     """Raise if a unique key of ``schema`` names something that is not one of its ``columns``.
 
-    The names are first checked against the annotations, before a dataclass decorator has
-    run and so before its fields are known. A ``ClassVar``, or in a dataclass an ``InitVar`` or
-    an annotation of a base class that is not a dataclass, passes that check but is no column:
-    without this, the key would be skipped like an absent column that may be missing.
+    The names are first checked against the annotations and properties, before a dataclass
+    decorator has run and so before its fields are known. A ``ClassVar``, or in a dataclass an
+    ``InitVar``, a property or an annotation of a base class that is not a dataclass, passes
+    that check but is no column: without this, the key would be skipped like an absent column
+    that may be missing.
     """
     if schema in _KEYS_CHECKED:
         return
@@ -419,7 +413,8 @@ def check_key_columns(schema: type, columns: Collection[str]) -> None:
             if column not in columns:
                 raise ValueError(
                     f"{name}: column {column!r} is not in schema {schema.__name__}; "
-                    "ClassVar, InitVar and annotations of non-dataclass bases are not columns"
+                    "ClassVar, InitVar, properties outside a Protocol and annotations of "
+                    "non-dataclass bases are not columns"
                 )
     _KEYS_CHECKED.add(schema)
 

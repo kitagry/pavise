@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, ClassVar, Literal, Optional, Protocol, TypedDict, Union, cast
 
@@ -1221,3 +1222,97 @@ def test_class_variable_is_not_a_column():
     DataFrame[SourcedEvent](pd.DataFrame({"event_id": [1]}))
     with pytest.raises(ValidationError, match=r"unexpected columns \['source'\]"):
         DataFrame[SourcedEvent](pd.DataFrame({"event_id": [1], "source": ["web"]}), strict=True)
+
+
+class ReadOnlyScore(Protocol):
+    @property
+    def score(self) -> int: ...
+
+    name: str
+
+
+def test_property_is_a_read_only_column():
+    """A property is part of the Protocol for type checkers, so it is a column too"""
+    DataFrame[ReadOnlyScore](pd.DataFrame({"score": [1], "name": ["a"]}))
+    with pytest.raises(ValidationError, match="score"):
+        DataFrame[ReadOnlyScore](pd.DataFrame({"name": ["a"]}))
+    with pytest.raises(ValidationError, match="score"):
+        DataFrame[ReadOnlyScore](pd.DataFrame({"score": ["high"], "name": ["a"]}))
+
+
+def test_property_column_keeps_validators_of_its_return_annotation():
+    class Schema(Protocol):
+        @property
+        def score(self) -> Annotated[int, Ge(0)]: ...
+
+    DataFrame[Schema](pd.DataFrame({"score": [0]}))
+    with pytest.raises(ValidationError, match="score"):
+        DataFrame[Schema](pd.DataFrame({"score": [-1]}))
+
+
+def test_property_column_may_be_missing_with_not_required_column():
+    class Schema(Protocol):
+        @property
+        def score(self) -> NotRequiredColumn[int]: ...
+
+    DataFrame[Schema](pd.DataFrame({"other": [1]}))
+
+
+def test_property_without_return_annotation_is_rejected():
+    class Schema(Protocol):
+        @property
+        def score(self): ...
+
+    with pytest.raises(ValidationError, match="score.*return annotation"):
+        DataFrame[Schema](pd.DataFrame({"score": [1]}))
+
+
+def test_property_with_setter_is_rejected():
+    class Schema(Protocol):
+        @property
+        def score(self) -> int: ...
+
+        @score.setter
+        def score(self, value: int) -> None: ...
+
+    with pytest.raises(ValidationError, match="score.*setter"):
+        DataFrame[Schema](pd.DataFrame({"score": [1]}))
+
+
+class ReadOnlyBase(Protocol):
+    @property
+    def score(self) -> float: ...
+
+
+# Type checkers reject both overrides, but the runtime still has to pick one declaration
+class MutableOverride(ReadOnlyBase, Protocol):
+    score: int  # pyright: ignore[reportIncompatibleMethodOverride]
+
+
+class MutableBase(Protocol):
+    score: float
+
+
+class ReadOnlyOverride(MutableBase, Protocol):
+    @property
+    def score(self) -> int: ...  # pyright: ignore[reportIncompatibleVariableOverride]
+
+
+@pytest.mark.parametrize("schema", [MutableOverride, ReadOnlyOverride])
+def test_subclass_declaration_of_a_column_wins(schema: type):
+    with pytest.raises(ValidationError, match="score"):
+        DataFrame[schema](pd.DataFrame({"score": [1.5]}))
+
+
+def test_property_of_a_dataclass_is_not_a_column():
+    """A dataclass property is computed from the fields, not stored in a column"""
+
+    @dataclass
+    class Schema:
+        a: int
+
+        @property
+        def doubled(self) -> int:
+            return self.a * 2
+
+    DataFrame[Schema](pd.DataFrame({"a": [1]}))
