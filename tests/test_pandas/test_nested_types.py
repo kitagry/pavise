@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NotRequired, Protocol, TypedDict
 
@@ -637,3 +638,13 @@ def test_struct_class_variable_is_not_a_field() -> None:
         }
     )
     DataFrame[SourcedEventSchema](df)
+
+
+class SequenceTagsSchema(Protocol):
+    tags: Sequence[str]
+
+
+def test_sequence_is_a_list_column() -> None:
+    DataFrame[SequenceTagsSchema](arrow_frame("tags", [["a", "b"], []], pa.list_(pa.string())))
+    with pytest.raises(ValidationError, match="tags"):
+        DataFrame[SequenceTagsSchema](arrow_frame("tags", [[1]], pa.list_(pa.int64())))

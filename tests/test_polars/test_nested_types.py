@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NotRequired, Protocol, TypedDict
 
@@ -240,10 +241,15 @@ def test_lazyframe_strict_rejects_extra_struct_fields() -> None:
         LazyFrame[AddressSchema](lf, strict=True)
 
 
+class SequenceTagsSchema(Protocol):
+    tags: Sequence[str]
+
+
 @pytest.mark.parametrize(
     "schema, expected",
     [
         (TagsSchema, pl.List(pl.Utf8)),
+        (SequenceTagsSchema, pl.List(pl.Utf8)),
         (AddressSchema, pl.Struct({"city": pl.Utf8, "zip": pl.Utf8})),
         (HistorySchema, pl.List(pl.Struct({"city": pl.Utf8, "zip": pl.Utf8}))),
     ],
@@ -822,3 +828,21 @@ class EventWithMethodSchema(Protocol):
 def test_struct_method_is_rejected() -> None:
     with pytest.raises(ValidationError, match=r"Column 'event': member 'label' is a method"):
         DataFrame[EventWithMethodSchema](pl.DataFrame({"event": [{"event_id": 1}]}))
+
+
+class City(Protocol):
+    city: str
+
+
+class CityHistory(Protocol):
+    @property
+    def history(self) -> Sequence[City]: ...
+
+
+def test_sequence_property_is_a_list_column() -> None:
+    """A read-only Sequence of structs accepts structs with extra fields, as type checkers do"""
+    DataFrame[CityHistory](pl.DataFrame({"history": [[ADDRESS], []]}))
+    with pytest.raises(ValidationError, match="history"):
+        DataFrame[CityHistory](pl.DataFrame({"history": [[{"zip": "100-0001"}]]}))
+    with pytest.raises(ValidationError, match="history"):
+        DataFrame[CityHistory](pl.DataFrame({"history": [ADDRESS]}))

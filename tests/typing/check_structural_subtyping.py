@@ -6,6 +6,7 @@ A line expected to fail carries ``# pyright: ignore[<rule>]``; if pyright stops 
 the error there, the ignore becomes unnecessary and pyright fails.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypedDict, cast
 
@@ -89,6 +90,11 @@ class ReadOnlyAddressUser(Protocol):
     def address(self) -> Address: ...
 
 
+class ReadOnlyHistory(Protocol):
+    @property
+    def history(self) -> Sequence[Address]: ...
+
+
 class ZipUser(Protocol):
     address: AddressWithZip
 
@@ -138,6 +144,7 @@ def needs_optional_score(df: DataFrame[OptionalScore]) -> None: ...
 def needs_read_only_float_score(df: DataFrame[ReadOnlyFloatScore]) -> None: ...
 def needs_read_only_optional_score(df: DataFrame[ReadOnlyOptionalScore]) -> None: ...
 def needs_read_only_address(df: DataFrame[ReadOnlyAddressUser]) -> None: ...
+def needs_read_only_history(df: DataFrame[ReadOnlyHistory]) -> None: ...
 def needs_same_shape(df: DataFrame[SameShapeUser]) -> None: ...
 def needs_address(df: DataFrame[HasAddress]) -> None: ...
 def needs_history(df: DataFrame[HasHistory]) -> None: ...
@@ -174,3 +181,6 @@ needs_address(cast(DataFrame[HasAddress], zip_users()))
 needs_read_only_float_score(users())
 needs_read_only_optional_score(users())
 needs_read_only_address(zip_users())
+
+# list is invariant even in a read-only column; a read-only Sequence is covariant.
+needs_read_only_history(zip_history_users())

@@ -1,5 +1,6 @@
 """Tests for DataFrame[Schema].coerce with polars."""
 
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Annotated, Literal, Protocol
 
@@ -232,3 +233,16 @@ def test_coerce_validates_the_converted_values() -> None:
 def test_coerce_rejects_extra_columns_in_strict_mode() -> None:
     with pytest.raises(ValidationError, match="Strict mode"):
         DataFrame[Ints].coerce(pl.DataFrame({"a": [1.0], "b": [1]}), strict=True)
+
+
+class SequenceTags(Protocol):
+    tags: Sequence[str]
+    count: int
+
+
+def test_coerce_leaves_a_sequence_column_as_a_list_column() -> None:
+    df = pl.DataFrame({"tags": [["a"]], "count": [1.0]})
+
+    result = DataFrame[SequenceTags].coerce(df)
+
+    assert_frame_equal(result, pl.DataFrame({"tags": [["a"]], "count": [1]}))

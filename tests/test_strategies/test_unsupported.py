@@ -1,5 +1,6 @@
 """Schemas the generator cannot satisfy are rejected when the strategy is created."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, Protocol
@@ -24,6 +25,10 @@ from pavise.validators import (
 
 class ListSchema(Protocol):
     tags: list[str]
+
+
+class SequenceSchema(Protocol):
+    tags: Sequence[str]
 
 
 @dataclass
@@ -131,6 +136,7 @@ class UniqueBoolSchema(Protocol):
     ("schema", "message"),
     [
         (ListSchema, r"'tags'.*list"),
+        (SequenceSchema, r"'tags'.*Sequence\[str\] columns cannot be generated"),
         (StructSchema, r"'point'.*Point"),
         (UnionSchema, r"'value'.*int \| str"),
         (AnySchema, r"'value'.*Any"),
