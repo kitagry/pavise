@@ -123,7 +123,7 @@ def test_fail_fast_false_reports_the_index_and_the_columns():
         DataFrame[Indexed](df, fail_fast=False)
 
     assert _messages(exc_info.value) == [
-        "Column 'Index': values must be >= 0",
+        "Index: values must be >= 0",
         "Column 'name': is non-optional but contains null values",
     ]
 
@@ -140,8 +140,8 @@ def test_fail_fast_false_runs_every_validator_of_the_index():
         DataFrame[RangedIndex](df, fail_fast=False)
 
     assert _messages(exc_info.value) == [
-        "Column 'Index': values must be >= 5",
-        "Column 'Index': values must be <= 0",
+        "Index: values must be >= 5",
+        "Index: values must be <= 0",
     ]
 
 
@@ -158,8 +158,8 @@ def test_fail_fast_false_runs_the_validators_of_every_index_level():
         DataFrame[RangedMultiIndex](df, fail_fast=False)
 
     assert _messages(exc_info.value) == [
-        "Column 'Index level 0': values must be >= 5",
-        "Column 'Index level 1': values must be >= 5",
+        "Index level 0: values must be >= 5",
+        "Index level 1: values must be >= 5",
     ]
 
 

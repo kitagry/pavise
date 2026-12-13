@@ -102,7 +102,7 @@ def test_index_is_validated(schema: type):
     DataFrame[schema](
         pd.DataFrame({"email": ["a@example.com"]}, index=pd.Index([1], name="user_id"))
     )
-    with pytest.raises(ValidationError, match="Index name"):
+    with pytest.raises(ValidationError, match="Index: name"):
         DataFrame[schema](
             pd.DataFrame({"email": ["a@example.com"]}, index=pd.Index([1], name="id"))
         )
@@ -118,7 +118,7 @@ def test_index_cannot_be_not_required():
 
     with pytest.raises(
         ValidationError,
-        match=r"^Column '__index__': the index always exists, so it cannot be marked as possibly "
+        match=r"^Index: the index always exists, so it cannot be marked as possibly "
         r"missing$",
     ):
         DataFrame[NotRequiredIndexDict](pd.DataFrame({"email": ["a@example.com"]}))

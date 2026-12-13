@@ -128,7 +128,7 @@ Use ``Annotated`` to validate both the index type and name:
        {"username": ["alice"], "score": [95.0]},
        index=pd.Index([1], name="id")  # Expected "user_id"
    )
-   # ValidationError: Index name expected 'user_id', got 'id'
+   # ValidationError: Index: name expected 'user_id', got 'id'
 
 MultiIndex Validation
 ^^^^^^^^^^^^^^^^^^^^^
@@ -178,10 +178,13 @@ whole tuple ``Optional``; every level may then contain nulls.
 
    df = pd.DataFrame({"value": [1, 2]}, index=[0.5, float("nan")])
    DataFrame[OptionalSchema](df)  # OK
-   DataFrame[Schema](df)  # ValidationError: Index is non-optional but contains null values
+   DataFrame[Schema](df)  # ValidationError: Index: is non-optional but contains null values
 
 The error names the level of a MultiIndex, such as
-``Index level 0 ('region') is non-optional but contains null values``.
+``Index level 0 ('region'): is non-optional but contains null values``.
+
+Errors of the index have ``__index__`` as their ``column_name``, the name the schema gives the
+index, and report rows by their index label, as for columns.
 
 .. note::
 

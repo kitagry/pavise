@@ -322,7 +322,7 @@ def test_dataframe_with_index_type_validates_correct_index():
 def test_dataframe_with_index_type_raises_on_wrong_type():
     """DataFrame[Schema](df) raises error for wrong index type"""
     df = pd.DataFrame({"value": [1.0, 2.0, 3.0]}, index=pd.Index(["a", "b", "c"]))
-    with pytest.raises(ValidationError, match="Index expected int"):
+    with pytest.raises(ValidationError, match="Index: expected int"):
         DataFrame[IndexIntSchema](df)
 
 
@@ -342,14 +342,14 @@ def test_dataframe_with_index_name_validates_correct_index():
 def test_dataframe_with_index_name_raises_on_wrong_name():
     """DataFrame[Schema](df) raises error for wrong index name"""
     df = pd.DataFrame({"value": [1.0, 2.0, 3.0]}, index=pd.Index([0, 1, 2], name="id"))
-    with pytest.raises(ValidationError, match="Index name expected 'user_id', got 'id'"):
+    with pytest.raises(ValidationError, match="Index: name expected 'user_id', got 'id'"):
         DataFrame[IndexWithNameSchema](df)
 
 
 def test_dataframe_with_index_name_raises_on_missing_name():
     """DataFrame[Schema](df) raises error when index name is None"""
     df = pd.DataFrame({"value": [1.0, 2.0, 3.0]}, index=pd.Index([0, 1, 2]))
-    with pytest.raises(ValidationError, match="Index name expected 'user_id', got None"):
+    with pytest.raises(ValidationError, match="Index: name expected 'user_id', got None"):
         DataFrame[IndexWithNameSchema](df)
 
 
@@ -375,14 +375,16 @@ def test_dataframe_with_multiindex_raises_on_wrong_type():
         {"value": [1.0, 2.0, 3.0]},
         index=pd.MultiIndex.from_tuples([(0, 0), (1, 1), (2, 2)]),
     )
-    with pytest.raises(ValidationError, match="Index level 0 expected str"):
+    with pytest.raises(ValidationError, match="Index level 0: expected str"):
         DataFrame[MultiIndexSchema](df)
 
 
 def test_dataframe_with_multiindex_raises_on_single_index():
     """DataFrame[Schema](df) raises error when MultiIndex expected but got single index"""
     df = pd.DataFrame({"value": [1.0, 2.0, 3.0]}, index=pd.Index([0, 1, 2]))
-    with pytest.raises(ValidationError, match="Expected MultiIndex with 2 levels, got Index"):
+    with pytest.raises(
+        ValidationError, match="Index: expected MultiIndex with 2 levels, got Index"
+    ):
         DataFrame[MultiIndexSchema](df)
 
 
@@ -412,7 +414,7 @@ def test_dataframe_with_multiindex_raises_on_wrong_names():
     )
     with pytest.raises(
         ValidationError,
-        match="Index names expected \\('region', 'user_id'\\), got \\('area', 'id'\\)",
+        match="Index: names expected \\('region', 'user_id'\\), got \\('area', 'id'\\)",
     ):
         DataFrame[MultiIndexWithNamesSchema](df)
 
@@ -488,7 +490,7 @@ class OptionalIndexFloatInRangeSchema(Protocol):
 )
 def test_non_optional_index_raises_on_nulls(schema: type, index: pd.Index):
     df = pd.DataFrame({"value": [1.0, 2.0]}, index=index)
-    with pytest.raises(ValidationError, match=r"^Index is non-optional but contains null values$"):
+    with pytest.raises(ValidationError, match=r"^Index: is non-optional but contains null values$"):
         DataFrame[schema](df)
 
 
@@ -501,7 +503,7 @@ def test_single_index_type_on_multiindex_raises_validation_error():
     df = pd.DataFrame(
         {"value": [1.0, 2.0]}, index=pd.MultiIndex.from_arrays([["a", "b"], [0.5, 1.0]])
     )
-    with pytest.raises(ValidationError, match=r"^Index expected float, got object$"):
+    with pytest.raises(ValidationError, match=r"^Index: expected float, got object\n"):
         DataFrame[IndexFloatInRangeSchema](df)
 
 
@@ -515,7 +517,7 @@ def test_non_optional_multiindex_raises_on_nulls_naming_the_level_number():
         value: float
 
     with pytest.raises(
-        ValidationError, match=r"^Index level 1 is non-optional but contains null values$"
+        ValidationError, match=r"^Index level 1: is non-optional but contains null values$"
     ):
         DataFrame[Schema](df)
 
@@ -527,7 +529,7 @@ def test_non_optional_multiindex_raises_on_nulls_naming_the_level_name():
     )
     with pytest.raises(
         ValidationError,
-        match=r"^Index level 0 \('region'\) is non-optional but contains null values$",
+        match=r"^Index level 0 \('region'\): is non-optional but contains null values$",
     ):
         DataFrame[MultiIndexWithNamesSchema](df)
 

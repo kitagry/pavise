@@ -49,11 +49,10 @@ class DateOrStrSchema(Protocol):
         pytest.param(
             UnionSchema,
             pl.DataFrame({"v": [1.5, None, 2.5]}),
-            "Column 'v': expected int | str, got Float64\n\n"
-            "Sample invalid values (showing first 3 of 3):\n"
-            "  Row 0: 1.5\n  Row 1: None\n  Row 2: 2.5",
-            [(0, 1.5), (1, None), (2, 2.5)],
-            id="union-got-float64-null-is-invalid",
+            # Nulls are checked before the types, as in other columns
+            "Column 'v': is non-optional but contains null values",
+            [],
+            id="union-got-float64-null-is-non-optional",
         ),
         pytest.param(
             OptionalUnionSchema,
@@ -74,9 +73,8 @@ class DateOrStrSchema(Protocol):
         pytest.param(
             UnionSchema,
             pl.DataFrame({"v": [1, None, 3]}),
-            "Column 'v': expected int | str, got Int64\n\n"
-            "Sample invalid values (showing first 1 of 1):\n  Row 1: None",
-            [(1, None)],
+            "Column 'v': is non-optional but contains null values",
+            [],
             id="union-int64-with-null",
         ),
         pytest.param(
@@ -90,10 +88,10 @@ class DateOrStrSchema(Protocol):
         ),
         pytest.param(
             UnionSchema,
-            pl.DataFrame({"v": pl.Series([1, "a", 2.5, None], dtype=pl.Object)}),
+            pl.DataFrame({"v": pl.Series([1, "a", 2.5], dtype=pl.Object)}),
             "Column 'v': expected int | str, got Object\n\n"
-            "Sample invalid values (showing first 2 of 2):\n  Row 2: 2.5\n  Row 3: None",
-            [(2, 2.5), (3, None)],
+            "Sample invalid values (showing first 1 of 1):\n  Row 2: 2.5",
+            [(2, 2.5)],
             id="union-object-mixed",
         ),
         pytest.param(

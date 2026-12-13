@@ -25,7 +25,8 @@ class FailureCase:
     One failure of a validation check, in a form programs can read.
 
     Attributes:
-        column: The column that failed, or None for a check of the whole DataFrame
+        column: The column that failed (``__index__`` for the index of a pandas DataFrame),
+            or None for a check of the whole DataFrame
         path: Where inside a List or Struct column the failure is, e.g. ``history[].zip``
             (None for a failure of the column itself)
         check: The check that failed: a validator as written in the schema, such as
@@ -67,10 +68,15 @@ class ValidationError(PaviseError):
         *,
         check: str = "schema",
         failures: Failures | None = None,
+        label: str | None = None,
     ):
         msg = base_message
-        if path or column_name:
-            msg = f"Column '{path or column_name}': {msg}"
+        # An explicit label names what is not a column, such as the index of a pandas DataFrame
+        shown = label
+        if shown is None and (path or column_name):
+            shown = f"Column '{path or column_name}'"
+        if shown:
+            msg = f"{shown}: {msg}"
         super().__init__(msg)
         self._base_message = base_message
         self.column_name = column_name
@@ -79,6 +85,7 @@ class ValidationError(PaviseError):
         self.check = check
         self._failures = failures
         self._failure_cases: list[FailureCase] | None = None
+        self._label = label
 
     @property
     def failure_cases(self) -> list[FailureCase]:
@@ -116,6 +123,7 @@ class ValidationError(PaviseError):
             path=path,
             check=self.check,
             failures=self._failures,
+            label=self._label,
         )
 
     @classmethod
@@ -130,6 +138,7 @@ class ValidationError(PaviseError):
         *,
         check: str = "schema",
         failures: Failures | None = None,
+        label: str | None = None,
     ) -> Self:
         """
         Create a ValidationError with a formatted message including sample invalid values.
@@ -142,6 +151,7 @@ class ValidationError(PaviseError):
             path: Where inside a List or Struct column the invalid values are
             check: The check that failed, as in FailureCase.check
             failures: Gives the (row, value) pair of every invalid value when called
+            label: How the message names where the values are, if not as the column
 
         Returns:
         Formatted error message
@@ -158,6 +168,7 @@ class ValidationError(PaviseError):
             path=path,
             check=check,
             failures=failures,
+            label=label,
         )
 
     @classmethod

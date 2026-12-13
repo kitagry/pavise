@@ -172,3 +172,18 @@ def test_validation_error_group_failure_cases_join_those_of_its_errors():
         FailureCase(column="age", path=None, check="Ge(value=0)", row=1, value=-1),
     ]
     assert pickle.loads(pickle.dumps(group)).failure_cases == group.failure_cases
+
+
+def test_validation_error_names_a_column_called_index_as_a_column():
+    # Only the pandas backend knows __index__ is the index; on polars it is a column
+    error = ValidationError("missing", column_name="__index__")
+    assert str(error) == "Column '__index__': missing"
+    assert error.failure_cases == [FailureCase("__index__", None, "schema")]
+
+
+def test_validation_error_label_names_part_of_a_column():
+    error = ValidationError(
+        "values must be >= 0", column_name="__index__", label="Index level 0 ('id')"
+    )
+    assert str(error) == "Index level 0 ('id'): values must be >= 0"
+    assert str(error._with_path(None)) == str(error)
