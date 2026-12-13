@@ -151,11 +151,32 @@ struct with fewer fields is expected.
    int_scores = DataFrame[IntScore](pd.DataFrame({"score": [1, 2]}))
    process_scores(int_scores)  # OK: "score" is read-only
 
+This is a rule of type checkers only. At runtime a column is checked against the type it is
+declared with, read-only or not: validating ``int_scores`` again with a schema whose read-only
+``score`` is a ``float`` raises ``ValidationError``, as the column holds integers. A function
+that validates what it receives converts such columns first with
+``DataFrame[Schema].coerce(df)`` (see :ref:`coercing-to-schema-types`):
+
+.. code-block:: python
+
+   class ReadOnlyFloatScore(Protocol):
+       @property
+       def score(self) -> float: ...
+
+   def mean_score(df: DataFrame[ReadOnlyFloatScore]) -> float:
+       scores = DataFrame[ReadOnlyFloatScore].coerce(df)  # int64 -> float64, then validated
+       return float(scores["score"].mean())
+
+   mean_score(int_scores)
+
 At runtime a property is a column like an annotated attribute: its type, validators included,
 is taken from the return annotation, so ``DataFrame[ReadOnlyOptionalScore](df)`` raises
 ``ValidationError`` when ``score`` is missing or is not an integer column. A property without
 a return annotation, or with a setter, raises ``ValidationError``. In a dataclass schema a
 property is computed from the fields and is not a column.
+
+Struct and list columns can be read-only too; :ref:`read-only-struct-columns` shows how to
+accept structs with extra fields and lists of them.
 
 Any other member of a ``Protocol`` schema, such as a method, a ``functools.cached_property``,
 a ``classmethod`` or an attribute assigned without an annotation, raises ``ValidationError``:
@@ -382,6 +403,8 @@ polars-specific data types can be used directly:
    class Schema(Protocol):
        category: pl.Categorical
        value: pl.Int64
+
+.. _coercing-to-schema-types:
 
 Coercing to the Schema's Types
 ------------------------------

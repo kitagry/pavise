@@ -125,8 +125,81 @@ fields.
 
 To pass such a DataFrame, use the same struct schema on both sides, ``typing.cast`` it as
 described in :ref:`column-types-must-match-exactly`, or, when the function only reads the
-column, declare it as a property (see :ref:`read-only-columns`): ``CityUser`` with
-``@property def address(self) -> CityAddress: ...`` accepts ``zip_users``.
+column, declare it as read-only as described next.
+
+.. _read-only-struct-columns:
+
+Read-only Struct Columns
+------------------------
+
+A struct column declared as a property (see :ref:`read-only-columns`) is compared
+covariantly, so it accepts structs with extra fields. Pavise reads the property as a column
+and still checks the fields the function needs:
+
+.. code-block:: python
+
+   class ReadOnlyCityUser(Protocol):
+       @property
+       def address(self) -> CityAddress: ...
+
+   def read_cities(df: DataFrame[ReadOnlyCityUser]) -> None:
+       pass
+
+   zip_users = DataFrame[ZipUser](pl.DataFrame({"address": [{"city": "Tokyo", "zip": "100"}]}))
+   read_cities(zip_users)  # OK: "address" is read-only
+
+To widen the type of a field, such as ``int`` to ``float``, make the field read-only as well:
+a property in a ``Protocol`` struct, or ``ReadOnly`` in a ``TypedDict`` struct (``typing``
+on Python 3.13+, ``typing_extensions`` before). A mutable field is compared invariantly even
+inside a read-only column. As for top-level columns, this is accepted by type checkers only:
+the field is checked against its declared type at runtime.
+
+.. code-block:: python
+
+   from typing_extensions import ReadOnly, TypedDict
+
+   class IntScore(TypedDict):
+       value: int
+
+   class Score(TypedDict):
+       value: ReadOnly[float]
+
+   class IntScored(Protocol):
+       score: IntScore
+
+   class Scored(Protocol):
+       @property
+       def score(self) -> Score: ...
+
+   def process_scores(df: DataFrame[Scored]) -> None:
+       pass
+
+   int_scored = DataFrame[IntScored](pl.DataFrame({"score": [{"value": 1}]}))
+   process_scores(int_scored)  # OK: "score" and its "value" are read-only
+
+``list`` is invariant even in a read-only column, so ``list[AddressWithZip]`` is not accepted for
+``list[CityAddress]``. Declare the column as ``Sequence[...]`` instead: Pavise reads
+``collections.abc.Sequence[X]`` as the same list column as ``list[X]``, and type checkers
+compare a read-only ``Sequence`` covariantly.
+
+.. code-block:: python
+
+   from collections.abc import Sequence
+
+   class ZipHistory(Protocol):
+       history: list[AddressWithZip]
+
+   class CityHistory(Protocol):
+       @property
+       def history(self) -> Sequence[CityAddress]: ...
+
+   def process_history(df: DataFrame[CityHistory]) -> None:
+       pass
+
+   zip_history = DataFrame[ZipHistory](
+       pl.DataFrame({"history": [[{"city": "Tokyo", "zip": "100"}], []]})
+   )
+   process_history(zip_history)  # OK: a read-only Sequence of structs
 
 pydantic models, ``NamedTuple`` and generic schemas such as ``Box[int]`` cannot be used as
 structs, and Pavise raises ``ValidationError`` for them.

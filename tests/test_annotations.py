@@ -1,4 +1,6 @@
 import sys
+import typing
+from collections.abc import Sequence
 from dataclasses import InitVar, dataclass, field
 from typing import (
     Annotated,
@@ -50,6 +52,12 @@ def test_parse_scalar():
 
 def test_parse_list_of_scalar():
     assert parse_annotation(list[str], "a") == Field(ListOf(Field(Scalar(str))))
+
+
+@pytest.mark.parametrize("sequence", [Sequence, typing.Sequence])
+def test_parse_sequence_as_list(sequence: typing.Any):
+    """A Sequence is a list column that a type checker reads covariantly"""
+    assert parse_annotation(sequence[int], "a") == parse_annotation(list[int], "a")
 
 
 def test_parse_validators_on_list_elements():
@@ -117,6 +125,9 @@ def test_parse_literal_element_is_scalar():
     "annotation, message",
     [
         (list, "list needs an element type"),
+        (typing.List, "list needs an element type"),  # noqa: UP006 (the typing alias is the case)
+        (Sequence, "Sequence needs an element type"),
+        (typing.Sequence, "Sequence needs an element type"),
         (list[int | str], "union element types are not supported"),
         (list[NotRequiredColumn[int]], "NotRequiredColumn is only allowed"),
         (Node, "recursive schema is not supported: Node"),

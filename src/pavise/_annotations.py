@@ -7,6 +7,7 @@ into a tree of ``Field`` nodes, which each backend compares with its nested dtyp
 
 from __future__ import annotations
 
+import collections.abc
 import dataclasses
 import functools
 import sys
@@ -134,11 +135,24 @@ def is_nested_type(base_type: Any) -> bool:
     Struct schemas pavise does not support count too, so parsing them reports why.
     """
     return (
-        base_type is list
-        or get_origin(base_type) is list
+        _list_origin(base_type) is not None
         or _is_struct_schema(base_type)
         or _unsupported_struct_reason(base_type) is not None
     )
+
+
+# A Sequence is a list column too. Type checkers read it covariantly, so a read-only column
+# (a property) of Sequence[Struct] accepts lists of structs with extra fields.
+_LIST_ORIGINS = (list, collections.abc.Sequence)
+
+
+def _list_origin(base_type: Any) -> type | None:
+    """``list`` or ``Sequence`` when ``base_type`` is one, with or without an element type."""
+    if any(base_type is origin for origin in _LIST_ORIGINS):
+        return base_type
+    # typing.List and typing.Sequence, bare or subscripted, have the builtin origin
+    origin = get_origin(base_type)
+    return origin if origin in _LIST_ORIGINS else None
 
 
 def _is_struct_schema(base_type: Any) -> bool:
@@ -582,10 +596,14 @@ def _parse(
         )
 
     node: Scalar | ListOf | StructOf
-    if base_type is list:
-        raise ValidationError("list needs an element type, e.g. list[int]", column_name=column_name)
-    if get_origin(base_type) is list:
-        (element,) = get_args(base_type)
+    if (list_origin := _list_origin(base_type)) is not None:
+        args = get_args(base_type)
+        if not args:
+            name = list_origin.__name__
+            raise ValidationError(
+                f"{name} needs an element type, e.g. {name}[int]", column_name=column_name
+            )
+        (element,) = args
         node = ListOf(_parse(element, column_name, owner, allow_not_required=False, seen=seen))
     elif _is_struct_schema(base_type):
         assert isinstance(base_type, type)
