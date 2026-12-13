@@ -12,6 +12,7 @@ except ImportError:
 from polars.lazyframe.in_process import InProcessQuery as PolarsInProcessQuery
 
 from pavise._annotations import dataframe_columns, parse_annotation
+from pavise._errors import ErrorCollector
 from pavise._polars.coerce import coerce_dataframe
 from pavise._polars.dtypes import dtype_for_type
 from pavise._polars.nested import nested_dtype
@@ -80,7 +81,9 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
 
         return TypedDataFrame
 
-    def __init__(self, data: Any, *args: Any, strict: bool = False, **kwargs: Any):
+    def __init__(
+        self, data: Any, *args: Any, strict: bool = False, fail_fast: bool = True, **kwargs: Any
+    ):
         """
         Initialize DataFrame with optional schema validation.
 
@@ -88,22 +91,23 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
             data: Data to create DataFrame from (pl.DataFrame or dict/list)
             *args: Additional arguments passed to pl.DataFrame
             strict: If True, raise error on extra columns not in schema
+            fail_fast: If False, check everything and raise every error together
             **kwargs: Additional keyword arguments passed to pl.DataFrame
 
         Raises:
-            ValueError: If required column is missing
-            TypeError: If column has wrong type
+            ValidationError: If validation fails
+            ValidationErrorGroup: With every error, if validation fails and fail_fast is False
         """
         pl.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
-            validate_dataframe(self, self._schema, strict=strict)
+            validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
         return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
 
     @classmethod
-    def coerce(cls, data: pl.DataFrame, *, strict: bool = False) -> Self:
+    def coerce(cls, data: pl.DataFrame, *, strict: bool = False, fail_fast: bool = True) -> Self:
         """
         Convert the columns to the schema's types, then validate the result.
 
@@ -114,13 +118,20 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         Args:
             data: DataFrame to convert and validate
             strict: If True, raise error on extra columns not in schema
+            fail_fast: If False, convert and check everything and raise every error together
 
         Raises:
             ValidationError: If a conversion would change a value, or validation fails
+            ValidationErrorGroup: With every error, if either fails and fail_fast is False
         """
         if cls._schema is not None:
-            data = coerce_dataframe(data, cls._schema)
-        return cls(data, strict=strict)
+            errors = ErrorCollector(fail_fast)
+            data = coerce_dataframe(data, cls._schema, errors)
+            if errors.errors:
+                # Raises with the errors of the other columns too, leaving out the columns
+                # that failed to convert, which would only fail the type check again
+                validate_dataframe(data, cls._schema, strict, errors)
+        return cls(data, strict=strict, fail_fast=fail_fast)
 
     @classmethod
     def make_empty(cls) -> "DataFrame[SchemaT_co]":
@@ -136,9 +147,11 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         return cls(_build_empty_columns(cls._schema))
 
 
-def _validated_dataframe(df: pl.DataFrame, schema: type | None) -> DataFrame[Any]:
+def _validated_dataframe(
+    df: pl.DataFrame, schema: type | None, fail_fast: bool = True
+) -> DataFrame[Any]:
     if schema is not None:
-        return DataFrame[schema](df)
+        return DataFrame[schema](df, fail_fast=fail_fast)
     return DataFrame(df)
 
 
@@ -150,9 +163,10 @@ class InProcessQuery(Generic[SchemaT_co]):
     when the result is fetched.
     """
 
-    def __init__(self, query: PolarsInProcessQuery, schema: type | None):
+    def __init__(self, query: PolarsInProcessQuery, schema: type | None, fail_fast: bool = True):
         self._query = query
         self._schema = schema
+        self._fail_fast = fail_fast
 
     def cancel(self) -> None:
         """Cancel the query at earliest convenience."""
@@ -171,7 +185,7 @@ class InProcessQuery(Generic[SchemaT_co]):
         df = self._query.fetch()
         if df is None:
             return None
-        return _validated_dataframe(df, self._schema)
+        return _validated_dataframe(df, self._schema, self._fail_fast)
 
     def fetch_blocking(self) -> "DataFrame[SchemaT_co]":
         """
@@ -183,7 +197,7 @@ class InProcessQuery(Generic[SchemaT_co]):
         Raises:
             ValidationError: If the result fails validation
         """
-        return _validated_dataframe(self._query.fetch_blocking(), self._schema)
+        return _validated_dataframe(self._query.fetch_blocking(), self._schema, self._fail_fast)
 
 
 class _ValidatedAwaitable(Awaitable[T]):
@@ -244,6 +258,8 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
     """
 
     _schema: type | None = None
+    # A class attribute too, since polars creates instances without calling __init__
+    _fail_fast: bool = True
 
     @once_per_schema
     def __class_getitem__(cls, schema: type):
@@ -254,21 +270,38 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
 
         return TypedLazyFrame
 
-    def __init__(self, data: pl.LazyFrame, strict: bool = False):
+    def __init__(self, data: pl.LazyFrame, strict: bool = False, fail_fast: bool = True):
         """
         Initialize LazyFrame with schema validation.
 
         Args:
             data: Polars LazyFrame to wrap
             strict: If True, raise error on extra columns not in schema
+            fail_fast: If False, check everything and raise every error together, both
+                here and when the LazyFrame is collected
+
+        Raises:
+            ValidationError: If the columns or their types do not match the schema
+            ValidationErrorGroup: With every error, if validation fails and fail_fast is False
         """
         self._ldf = data._ldf
+        self._fail_fast = fail_fast
         if self._schema is not None:
-            validate_lazyframe_schema(self, self._schema, strict=strict)
+            validate_lazyframe_schema(self, self._schema, strict, ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a LazyFrame[Schema] instance as LazyFrame and the schema."""
         return reduce_by_schema(self, LazyFrame, super().__reduce_ex__(protocol))
+
+    def __getstate__(self) -> Any:
+        state = super().__getstate__()
+        # polars' state is the query alone; a default LazyFrame keeps it so, as it was
+        return state if self._fail_fast else (state, self._fail_fast)
+
+    def __setstate__(self, state: Any) -> None:
+        if isinstance(state, tuple):
+            state, self._fail_fast = state
+        super().__setstate__(state)
 
     @classmethod
     def _from_pyldf(cls, ldf: Any) -> pl.LazyFrame:
@@ -281,6 +314,7 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
         """Copy this LazyFrame into the same class, without validating it again."""
         cloned = object.__new__(type(self))
         cloned._ldf = self._ldf.clone()
+        cloned._fail_fast = self._fail_fast
         return cloned
 
     @overload
@@ -310,8 +344,10 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
         """
         if background:
             query = pl.LazyFrame.collect(self, background=True, **kwargs)
-            return InProcessQuery(query, self._schema)
-        return _validated_dataframe(pl.LazyFrame.collect(self, **kwargs), self._schema)
+            return InProcessQuery(query, self._schema, self._fail_fast)
+        return _validated_dataframe(
+            pl.LazyFrame.collect(self, **kwargs), self._schema, self._fail_fast
+        )
 
     @overload
     def collect_async(
@@ -340,7 +376,7 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
         return _validated_async(
             pl.LazyFrame.collect_async(self, gevent=gevent, **kwargs),
             gevent,
-            partial(_validated_dataframe, schema=self._schema),
+            partial(_validated_dataframe, schema=self._schema, fail_fast=self._fail_fast),
         )
 
     # Defined only when polars has it, so that LazyFrame[S] has no profile on polars 2.0
@@ -360,7 +396,7 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
                 DataFrame[Schema] with all validators applied, and the timings DataFrame
             """
             df, timings = pl.LazyFrame.profile(self, **kwargs)  # type: ignore[attr-defined]
-            return _validated_dataframe(df, self._schema), timings
+            return _validated_dataframe(df, self._schema, self._fail_fast), timings
 
     @classmethod
     def make_empty(cls) -> "LazyFrame[SchemaT_co]":
@@ -382,7 +418,11 @@ def _collected_validator(
     # Keep only the schemas, not the LazyFrames, so that a pending async result does
     # not keep the inputs' data alive
     validators: list[Callable[[pl.DataFrame], pl.DataFrame] | None] = [
-        partial(_validated_dataframe, schema=lf._schema) if isinstance(lf, LazyFrame) else None
+        (
+            partial(_validated_dataframe, schema=lf._schema, fail_fast=lf._fail_fast)
+            if isinstance(lf, LazyFrame)
+            else None
+        )
         for lf in lazy_frames
     ]
 

@@ -19,6 +19,7 @@ from pavise._bounds import (
     numpy_temporal_in_unit,
     temporal_kind,
 )
+from pavise._errors import ErrorCollector
 from pavise._regex import fullmatch_pattern, invalid_pattern_error
 from pavise._violation import Violation, with_length
 from pavise.exceptions import ValidationError
@@ -61,10 +62,15 @@ _ORDERABLE_OBJECT_KINDS = frozenset(
 
 
 def apply_validators(
-    series: pd.Series, validators: Iterable[Any], col_name: str, schema_type: Any = None
+    series: pd.Series,
+    validators: Iterable[Any],
+    col_name: str,
+    schema_type: Any,
+    errors: ErrorCollector,
 ) -> None:
     """
-    Apply validators to a pandas Series in order, raising for the first one that fails.
+    Apply validators to a pandas Series in order, raising for the first one that fails
+    when ``errors`` fails fast.
 
     Args:
         series: pandas Series to validate
@@ -72,6 +78,8 @@ def apply_validators(
         col_name: column name for error messages
         schema_type: the column's type in the schema (a tuple of types for a union), which
             the dtype alone does not tell: a ``date`` column may be stored as datetime64
+        errors: where to keep the error of each validator that fails, to go on with the
+            next one, when not failing fast
 
     Raises:
         ValidationError: if validation fails
@@ -79,13 +87,14 @@ def apply_validators(
     # str.len() loops in Python over object columns, so MinLen and MaxLen share one result.
     str_len = functools.cache(lambda: series.str.len())
     for validator in validators:
-        violation = find_violation(series, validator, col_name, str_len, schema_type)
-        if violation is None:
-            continue
-        samples, total_invalid = get_invalid_samples(series, violation.mask)
-        raise ValidationError.new_with_samples(
-            col_name, violation.message, samples, total_invalid, violation.format_value
-        )
+        with errors.check():
+            violation = find_violation(series, validator, col_name, str_len, schema_type)
+            if violation is None:
+                continue
+            samples, total_invalid = get_invalid_samples(series, violation.mask)
+            raise ValidationError.new_with_samples(
+                col_name, violation.message, samples, total_invalid, violation.format_value
+            )
 
 
 def find_violation(

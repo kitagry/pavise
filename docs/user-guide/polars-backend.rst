@@ -184,6 +184,9 @@ LazyFrame validation happens in two stages:
    # Range validation fails on collect()
    df = validated_lf.collect()  # Raises ValidationError: age out of range
 
+``LazyFrame[Schema](lf, fail_fast=False)`` raises every error of both stages instead of
+the first one, as described in :ref:`collecting-every-error`.
+
 Passing Options to collect()
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -305,6 +305,91 @@ Output:
 
    Strict mode: unexpected columns ['age', 'email']
 
+.. _collecting-every-error:
+
+Collecting Every Error
+----------------------
+
+Validation stops at the first error by default. Pass ``fail_fast=False`` to check
+every column, validator and DataFrame-level check, and raise all the errors together
+as a ``ValidationErrorGroup``:
+
+.. code-block:: python
+
+   from typing import Annotated, Protocol
+
+   import pandas as pd
+
+   from pavise.exceptions import ValidationError, ValidationErrorGroup
+   from pavise.pandas import DataFrame
+   from pavise.validators import Ge, Unique
+
+   class User(Protocol):
+       id: Annotated[int, Unique()]
+       name: str
+       age: Annotated[int, Ge(0)]
+
+   df = pd.DataFrame({"id": [1, 1, 2], "name": ["a", "b", None], "age": [10, -1, 20]})
+
+   try:
+       DataFrame[User](df, fail_fast=False)
+   except ValidationErrorGroup as e:
+       print(e)
+
+Output:
+
+.. example-output
+
+.. code-block:: text
+
+   3 validation errors
+     Column 'id': contains duplicate values
+     Column 'name': is non-optional but contains null values
+     Column 'age': values must be >= 0
+
+Each error, with its sample invalid values, is in ``e.exceptions``, and the traceback
+shows them one by one.
+
+``ValidationErrorGroup`` is both a ``ValidationError``, so ``except ValidationError``
+catches it as before, and an ``ExceptionGroup``, so ``except*`` works too. It is raised
+even when only one error is found, so the type of the error does not depend on the data.
+
+.. example-setup
+
+   import pandas as pd
+   from pavise.pandas import DataFrame
+
+   raw = pd.DataFrame({"id": [1], "name": ["a"], "age": [-1]})
+
+.. code-block:: python
+
+   try:
+       DataFrame[User](raw, fail_fast=False)
+   except* ValidationError as group:
+       for error in group.exceptions:
+           print(error.column_name)
+
+Some checks only make sense once others pass, so they are skipped after a failure:
+
+* A column that is missing or of the wrong type (including nulls in a non-optional
+  column) skips its validators. The validators of a column are otherwise run one by one.
+* A unique key (``UniqueKeys`` or ``@unique``) is checked only if its columns passed the
+  type check.
+* ``@dataframe_check`` functions, which may read any column, run only if every column
+  passed the type check.
+* A List or Struct column reports the first error found inside it.
+
+``fail_fast`` is accepted everywhere validation runs:
+
+* ``DataFrame[Schema](df, fail_fast=False)`` on pandas and polars
+* ``DataFrame[Schema].coerce(df, fail_fast=False)``, which also reports the columns that
+  cannot be converted, once each
+* ``LazyFrame[Schema](lf, fail_fast=False)``, which raises every column and dtype error
+  when it is created, and keeps the setting for the values checked by ``collect()``,
+  ``collect(background=True)``, ``collect_async()``, ``profile()`` and
+  ``pavise.polars.collect_all`` / ``collect_all_async``. Those collect several LazyFrames
+  at once and raise the errors of the first result that fails.
+
 Performance Notes
 -----------------
 

@@ -12,6 +12,7 @@ from typing import (
 
 import pandas as pd
 
+from pavise._errors import ErrorCollector
 from pavise._pandas.coerce import coerce_dataframe
 from pavise._pandas.validation import INDEX_COLUMN_NAME, validate_dataframe
 from pavise._subscript import once_per_schema, reduce_by_schema
@@ -71,11 +72,25 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
 
         return TypedDataFrame
 
-    def __new__(cls, data: Any = None, *args: Any, strict: bool = False, **kwargs: Any):
+    def __new__(
+        cls,
+        data: Any = None,
+        *args: Any,
+        strict: bool = False,
+        fail_fast: bool = True,
+        **kwargs: Any,
+    ):
         """Create a new DataFrame instance."""
         return super().__new__(cls)
 
-    def __init__(self, data: Any = None, *args: Any, strict: bool = False, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        data: Any = None,
+        *args: Any,
+        strict: bool = False,
+        fail_fast: bool = True,
+        **kwargs: Any,
+    ) -> None:
         """
         Initialize DataFrame with optional schema validation.
 
@@ -83,22 +98,23 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
             data: Data to create DataFrame from
             *args: Additional arguments passed to pd.DataFrame
             strict: If True, raise error on extra columns not in schema
+            fail_fast: If False, check everything and raise every error together
             **kwargs: Additional keyword arguments passed to pd.DataFrame
 
         Raises:
-            ValueError: If required column is missing
-            TypeError: If column has wrong type
+            ValidationError: If validation fails
+            ValidationErrorGroup: With every error, if validation fails and fail_fast is False
         """
         pd.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
-            validate_dataframe(self, self._schema, strict=strict)
+            validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
         return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
 
     @classmethod
-    def coerce(cls, data: pd.DataFrame, *, strict: bool = False) -> Self:
+    def coerce(cls, data: pd.DataFrame, *, strict: bool = False, fail_fast: bool = True) -> Self:
         """
         Convert the columns to the schema's types, then validate the result.
 
@@ -109,13 +125,20 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         Args:
             data: DataFrame to convert and validate
             strict: If True, raise error on extra columns not in schema
+            fail_fast: If False, convert and check everything and raise every error together
 
         Raises:
             ValidationError: If a conversion would change a value, or validation fails
+            ValidationErrorGroup: With every error, if either fails and fail_fast is False
         """
         if cls._schema is not None:
-            data = coerce_dataframe(data, cls._schema)
-        return cls(data, strict=strict)
+            errors = ErrorCollector(fail_fast)
+            data = coerce_dataframe(data, cls._schema, errors)
+            if errors.errors:
+                # Raises with the errors of the other columns too, leaving out the columns
+                # that failed to convert, which would only fail the type check again
+                validate_dataframe(data, cls._schema, strict, errors)
+        return cls(data, strict=strict, fail_fast=fail_fast)
 
     @classmethod
     def make_empty(cls) -> "DataFrame[SchemaT_co]":

@@ -45,3 +45,14 @@ Usage
        print(f"Validation failed: {e}")
        print(f"Column: {e.column_name}")
        print(f"Invalid samples: {e.invalid_samples}")
+
+ValidationErrorGroup
+--------------------
+
+Raised with every error when validation runs with ``fail_fast=False``. It is a
+``ValidationError`` and an ``ExceptionGroup`` of the errors (see
+:doc:`../user-guide/error-messages`).
+
+.. autoclass:: pavise.exceptions.ValidationErrorGroup
+   :members: exceptions
+   :show-inheritance:

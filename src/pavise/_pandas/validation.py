@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
+from pavise._errors import ErrorCollector
 from pavise._pandas.nested import check_nested_column
 from pavise._pandas.validator_impl import (
     MAX_SAMPLE_SIZE,
@@ -168,7 +169,9 @@ TYPE_TO_DTYPE = {
 NULLABLE_TYPE_TO_DTYPE = {**TYPE_TO_DTYPE, int: "Int64", bool: "boolean"}
 
 
-def validate_dataframe(df: pd.DataFrame, schema: type, strict: bool = False) -> None:
+def validate_dataframe(
+    df: pd.DataFrame, schema: type, strict: bool = False, errors: ErrorCollector | None = None
+) -> None:
     """
     Validate that a DataFrame conforms to a Protocol schema.
 
@@ -176,40 +179,56 @@ def validate_dataframe(df: pd.DataFrame, schema: type, strict: bool = False) -> 
         df: DataFrame to validate
         schema: Protocol type defining the expected schema
         strict: If True, raise error on extra columns not in schema
+        errors: Errors found so far, such as columns that failed to convert, and whether to
+            fail fast; failing fast without earlier errors if None
 
     Raises:
-        ValueError: If a required column is missing or type is unsupported
-        TypeError: If a column has the wrong type
+        ValidationError: The first error when failing fast
+        ValidationErrorGroup: Every error when not failing fast
     """
+    if errors is None:
+        errors = ErrorCollector()
     expected_cols = dataframe_columns(schema)
     check_key_columns(schema, expected_cols)
 
     for col_name, column in expected_cols.items():
         if col_name == INDEX_COLUMN_NAME:
-            if column.missing_ok:
-                raise ValidationError(
-                    "the index always exists, so it cannot be marked as possibly missing",
-                    column_name=col_name,
-                )
-            _check_index_type(df, column.annotation)
+            with errors.check(col_name):
+                if column.missing_ok:
+                    raise ValidationError(
+                        "the index always exists, so it cannot be marked as possibly missing",
+                        column_name=col_name,
+                    )
+                _check_index_type(df, column.annotation, errors)
         else:
             if column.missing_ok and col_name not in df.columns:
                 continue
-            _check_column_exists(df, col_name)
-            _check_column_unique(df, col_name)
-            _check_column_type(df, col_name, column, schema, strict)
+            if col_name in errors.failed_columns:
+                continue
+            with errors.check(col_name):
+                _check_column_exists(df, col_name)
+                _check_column_unique(df, col_name)
+                _check_column_type(df, col_name, column, schema, strict, errors)
 
     schema_cols = [c for c in expected_cols if c != INDEX_COLUMN_NAME and c in df.columns]
     if strict:
         extra_cols = set(df.columns) - set(schema_cols)
         if extra_cols:
-            raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
+            with errors.check():
+                raise ValidationError(f"Strict mode: unexpected columns {sorted(extra_cols)}")
 
     for check in get_dataframe_checks(schema):
         if isinstance(check, UniqueCheck):
-            _run_unique_check(df, check)
-        else:
-            _run_dataframe_check(df, check, schema_cols)
+            # Keys are compared by value, which is only meaningful in columns of their type
+            if errors.failed_columns.isdisjoint(check.columns):
+                with errors.check():
+                    _run_unique_check(df, check)
+        # A check function may read any column, so it runs only when they all passed
+        elif not errors.failed_columns:
+            with errors.check():
+                _run_dataframe_check(df, check, schema_cols)
+
+    errors.raise_errors()
 
 
 def _run_unique_check(df: pd.DataFrame, check: UniqueCheck) -> None:
@@ -450,7 +469,7 @@ def _index_has_nulls(index: pd.Index) -> bool:
     return bool(index.hasnans)
 
 
-def _check_index_type(df: pd.DataFrame, expected_type: type) -> None:
+def _check_index_type(df: pd.DataFrame, expected_type: type, errors: ErrorCollector) -> None:
     """Check if index has the expected type and name."""
     base_type, index_name, validators, is_optional = _extract_index_name_type_and_validators(
         expected_type
@@ -459,7 +478,7 @@ def _check_index_type(df: pd.DataFrame, expected_type: type) -> None:
     if get_origin(base_type) is tuple:
         if not (index_name is None or isinstance(index_name, tuple)):
             raise ValidationError("MultiIndex must have a tuple of names specified in Annotated")
-        _check_multiindex_type(df, base_type, index_name, validators, is_optional)
+        _check_multiindex_type(df, base_type, index_name, validators, is_optional, errors)
     else:
         if index_name is not None:
             if df.index.name != index_name:
@@ -477,7 +496,7 @@ def _check_index_type(df: pd.DataFrame, expected_type: type) -> None:
             raise ValidationError(f"Index expected {base_type.__name__}, got {df.index.dtype}")
 
         index_series = pd.Series(df.index)
-        apply_validators(index_series, validators, "Index", base_type)
+        apply_validators(index_series, validators, "Index", base_type, errors)
 
 
 def _check_multiindex_type(
@@ -486,6 +505,7 @@ def _check_multiindex_type(
     index_names: tuple[str, ...] | None,
     validators: list[Any],
     is_optional: bool,
+    errors: ErrorCollector,
 ) -> None:
     """Check if MultiIndex has the expected types and names."""
     level_types = get_args(expected_types)
@@ -528,7 +548,11 @@ def _check_multiindex_type(
         for level_idx in range(len(level_types)):
             level_series = pd.Series(df.index.get_level_values(level_idx))
             apply_validators(
-                level_series, validators, f"Index level {level_idx}", level_types[level_idx]
+                level_series,
+                validators,
+                f"Index level {level_idx}",
+                level_types[level_idx],
+                errors,
             )
 
 
@@ -561,7 +585,12 @@ def _is_untyped_all_null(series: pd.Series) -> bool:
 
 
 def _check_column_type(
-    df: pd.DataFrame, col_name: str, column: SchemaColumn, schema: type, strict: bool
+    df: pd.DataFrame,
+    col_name: str,
+    column: SchemaColumn,
+    schema: type,
+    strict: bool,
+    errors: ErrorCollector,
 ) -> None:
     """Check if a column has the expected type and apply validators."""
     base_type, validators, is_optional = column.base_type, column.validators, column.nullable
@@ -578,7 +607,7 @@ def _check_column_type(
             raise ValidationError(
                 f"expected {base_type}, got {col_series.dtype}", column_name=col_name
             )
-        apply_validators(col_series, validators, col_name)
+        apply_validators(col_series, validators, col_name, None, errors)
         return
 
     if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
@@ -590,7 +619,7 @@ def _check_column_type(
                 f"expected {base_tname}, got {col_tname}",
                 column_name=col_name,
             )
-        apply_validators(col_series, validators, col_name)
+        apply_validators(col_series, validators, col_name, None, errors)
         return
 
     if get_origin(base_type) is Literal:
@@ -609,7 +638,7 @@ def _check_column_type(
                 total_invalid,
                 repr,
             )
-        apply_validators(col_series, validators, col_name)
+        apply_validators(col_series, validators, col_name, None, errors)
         return
 
     # Handle Union types (represented as tuple)
@@ -637,7 +666,7 @@ def _check_column_type(
                 repr,
             )
 
-        apply_validators(col_series, validators, col_name, union_types)
+        apply_validators(col_series, validators, col_name, union_types, errors)
         return
 
     if base_type not in TYPE_CHECKERS:
@@ -663,4 +692,4 @@ def _check_column_type(
             repr,
         )
 
-    apply_validators(col_series, validators, col_name, base_type)
+    apply_validators(col_series, validators, col_name, base_type, errors)
