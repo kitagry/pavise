@@ -11,6 +11,7 @@ from typing import Any
 import polars as pl
 
 from pavise._annotations import literal_base_type
+from pavise._errors import dtype_class_error
 
 
 @dataclass
@@ -104,8 +105,15 @@ def dtype_name(base_type: Any) -> str:
     return getattr(base_type, "__name__", str(base_type))
 
 
-def dtype_for_type(base_type: Any) -> pl.DataType:
-    """Get the polars dtype of an empty column for a scalar annotation."""
+def dtype_for_type(
+    base_type: Any, column: str | None = None, path: str | None = None
+) -> pl.DataType:
+    """
+    Get the polars dtype of an empty column for a scalar annotation.
+
+    Raises:
+        ValidationError: naming ``column`` and ``path``, for a dtype class that needs arguments
+    """
     # Union types (represented as tuple) use the first type
     if isinstance(base_type, tuple):
         base_type = base_type[0]
@@ -113,5 +121,10 @@ def dtype_for_type(base_type: Any) -> pl.DataType:
     if isinstance(base_type, pl.DataType):
         return base_type
     if isinstance(base_type, type) and issubclass(base_type, pl.DataType):
-        return base_type()
+        try:
+            return base_type()
+        except TypeError:
+            # Such as Enum, List, Struct and Array, which need categories, an inner dtype or
+            # fields that the class alone does not tell
+            raise dtype_class_error(base_type, column, path=path) from None
     return TYPE_TO_DTYPE.get(base_type, pl.Utf8())

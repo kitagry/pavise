@@ -12,9 +12,14 @@ from typing import (
 
 import pandas as pd
 
-from pavise._errors import ErrorCollector, hiding_values
+from pavise._errors import ErrorCollector, dtype_class_error, hiding_values
 from pavise._pandas.coerce import coerce_dataframe
-from pavise._pandas.validation import INDEX_COLUMN_NAME, validate_dataframe
+from pavise._pandas.validation import (
+    INDEX_COLUMN_NAME,
+    INDEX_LABEL,
+    index_level_label,
+    validate_dataframe,
+)
 from pavise._subscript import once_per_schema, reduce_by_schema
 from pavise.types import NotRequiredColumn
 
@@ -23,12 +28,16 @@ __all__ = ["DataFrame", "NotRequiredColumn"]
 SchemaT_co = TypeVar("SchemaT_co", covariant=True)
 
 
-def _get_dtype_for_type(base_type: type) -> str | pd.api.extensions.ExtensionDtype:
+def _get_dtype_for_type(
+    base_type: type, column: str, label: str | None = None
+) -> str | pd.api.extensions.ExtensionDtype:
     """
     Get pandas dtype for a given Python type.
 
     Args:
         base_type: Python type (int, str, float, bool, datetime, date, timedelta)
+        column: the column, for the error if the dtype cannot be created
+        label: how the error names the column, for the index
 
     Returns:
         String representation of pandas dtype
@@ -38,7 +47,12 @@ def _get_dtype_for_type(base_type: type) -> str | pd.api.extensions.ExtensionDty
     if isinstance(base_type, pd.api.extensions.ExtensionDtype):
         return base_type
     if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
-        return base_type()
+        try:
+            return base_type()
+        except TypeError:
+            # Such as DatetimeTZDtype, ArrowDtype and PeriodDtype, which need a time zone, an
+            # Arrow type or a frequency that the class alone does not tell
+            raise dtype_class_error(base_type, column, label) from None
 
     return TYPE_TO_DTYPE.get(base_type, "object")
 
@@ -185,7 +199,7 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
                     first_value = literal_values[0]
                     base_type = type(first_value)
 
-            dtype = _get_dtype_for_type(base_type)
+            dtype = _get_dtype_for_type(base_type, col_name)
             columns[col_name] = pd.Series([], dtype=dtype)
 
         # Create pandas DataFrame first, set the index, then convert to typed DataFrame
@@ -193,11 +207,21 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         if get_origin(index_base_type) is tuple:
             # MultiIndex, named or not: create empty MultiIndex with the levels' dtypes
             level_types = get_args(index_base_type)
-            level_arrays = [
-                pd.array([], dtype=_get_dtype_for_type(level_type)) for level_type in level_types
-            ]
             names = list(index_name) if isinstance(index_name, tuple) else None
+            level_names = names or []
+            level_arrays = [
+                pd.array(
+                    [],
+                    dtype=_get_dtype_for_type(
+                        level_type,
+                        INDEX_COLUMN_NAME,
+                        index_level_label(i, level_names[i] if i < len(level_names) else None),
+                    ),
+                )
+                for i, level_type in enumerate(level_types)
+            ]
             raw_df.index = pd.MultiIndex.from_arrays(level_arrays, names=names)
         elif index_base_type is not None:
-            raw_df.index = pd.Index([], dtype=_get_dtype_for_type(index_base_type), name=index_name)
+            dtype = _get_dtype_for_type(index_base_type, INDEX_COLUMN_NAME, INDEX_LABEL)
+            raw_df.index = pd.Index([], dtype=dtype, name=index_name)
         return cls(raw_df)

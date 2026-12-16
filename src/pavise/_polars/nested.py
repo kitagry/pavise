@@ -342,11 +342,26 @@ def _raise_violation(
     )
 
 
-def nested_dtype(field: Field) -> pl.DataType:
-    """Build the polars dtype of an empty List or Struct column."""
+def nested_dtype(field: Field, column: str | None = None) -> pl.DataType:
+    """
+    Build the polars dtype of an empty List or Struct column.
+
+    Raises:
+        ValidationError: naming ``column`` and where in it, for a dtype class that needs
+            arguments
+    """
+    return _nested_dtype(field, column, column or "")
+
+
+def _nested_dtype(field: Field, column: str | None, path: str) -> pl.DataType:
     node = field.node
     if isinstance(node, ListOf):
-        return pl.List(nested_dtype(node.element))
+        return pl.List(_nested_dtype(node.element, column, f"{path}[]"))
     if isinstance(node, StructOf):
-        return pl.Struct({name: nested_dtype(sub) for name, sub in node.fields.items()})
-    return dtype_for_type(node.type)
+        return pl.Struct(
+            {
+                name: _nested_dtype(sub, column, f"{path}.{name}")
+                for name, sub in node.fields.items()
+            }
+        )
+    return dtype_for_type(node.type, column, column and nested_path(column, path))

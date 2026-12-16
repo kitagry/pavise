@@ -44,9 +44,9 @@ def _build_empty_columns(schema: type) -> dict[str, pl.Series]:
 
     for col_name, column in dataframe_columns(schema).items():
         if column.nested:
-            dtype = nested_dtype(parse_annotation(column.annotation, col_name, schema))
+            dtype = nested_dtype(parse_annotation(column.annotation, col_name, schema), col_name)
         else:
-            dtype = dtype_for_type(column.base_type)
+            dtype = dtype_for_type(column.base_type, col_name)
         columns[col_name] = pl.Series([], dtype=dtype)
 
     return columns
