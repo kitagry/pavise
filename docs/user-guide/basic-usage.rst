@@ -126,6 +126,12 @@ When the schemas come from different places, either use the same schema on both 
 
 ``cast`` does not validate anything; validate the DataFrame at runtime if you are not sure.
 
+Runtime validation is as strict: an ``int`` column rejects bools and a ``float`` column
+rejects integers, also as members of a union (``int | str`` rejects ``True``, ``float | str``
+rejects ``1``). ``DataFrame[Schema].coerce`` converts an integer column to a ``float``
+column, but leaves union columns as they are; convert those yourself, such as with
+``df.astype({"v": float})``.
+
 .. _read-only-columns:
 
 Read-only Columns
