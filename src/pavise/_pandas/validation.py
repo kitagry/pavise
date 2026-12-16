@@ -726,23 +726,24 @@ def _check_column_type(
             check_nested_column(field, col_series, col_name, strict, errors)
         return
 
-    if isinstance(base_type, pd.api.extensions.ExtensionDtype):
-        if col_series.dtype != base_type:
-            raise ValidationError(
-                f"expected {base_type}, got {col_series.dtype}", column_name=col_name, check="dtype"
-            )
-        apply_validators(col_series, validators, col_name, None, errors)
-        return
-
-    if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
+    if isinstance(base_type, pd.api.extensions.ExtensionDtype) or (
+        isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype)
+    ):
+        # Before the dtype, as for other columns. A dtype says nothing about nulls, so Optional
+        # decides whether they are allowed.
+        if not is_optional and col_series.isna().any():
+            raise _null_error(col_series, col_name)
         col_dtype = col_series.dtype
-        if type(col_dtype) is not base_type:
-            base_tname = base_type.__name__
-            col_tname = type(col_dtype).__name__
+        if isinstance(base_type, type):
+            # A class stands for every instance of it, whatever its parameters
+            matches = type(col_dtype) is base_type
+            expected, got = base_type.__name__, type(col_dtype).__name__
+        else:
+            matches = col_dtype == base_type
+            expected, got = str(base_type), str(col_dtype)
+        if not matches:
             raise ValidationError(
-                f"expected {base_tname}, got {col_tname}",
-                column_name=col_name,
-                check="dtype",
+                f"expected {expected}, got {got}", column_name=col_name, check="dtype"
             )
         apply_validators(col_series, validators, col_name, None, errors)
         return

@@ -39,7 +39,7 @@ class OptionalSchema(Protocol):
 
 class PandasDtypeSchema(Protocol):
     category: pd.CategoricalDtype
-    value: pd.Int64Dtype
+    value: Optional[pd.Int64Dtype]
 
 
 class LiteralSchema(Protocol):
@@ -1571,3 +1571,53 @@ def test_methods_of_a_dataclass_schema_are_allowed():
             return self.score * 3
 
     DataFrame[Schema](pd.DataFrame({"score": [1]}))
+
+
+class DtypeClassColumns(Protocol):
+    value: pd.Int64Dtype
+
+
+class DtypeInstanceColumns(Protocol):
+    value: pd.Int64Dtype()  # type: ignore[valid-type]
+
+
+class OptionalDtypeClassColumns(Protocol):
+    value: Optional[pd.Int64Dtype]
+
+
+class OptionalDtypeInstanceColumns(Protocol):
+    value: Optional[pd.Int64Dtype()]  # type: ignore[valid-type]
+
+
+@pytest.mark.parametrize("schema", [DtypeClassColumns, DtypeInstanceColumns])
+def test_non_optional_dtype_column_rejects_nulls(schema: type):
+    """A dtype annotation says nothing about nulls, so Optional decides as for other columns"""
+    df = pd.DataFrame({"value": pd.array([1, None, 3], dtype="Int64")})
+
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[schema](df)
+
+    assert str(exc_info.value) == "Column 'value': is non-optional but contains null values"
+
+
+@pytest.mark.parametrize("schema", [OptionalDtypeClassColumns, OptionalDtypeInstanceColumns])
+def test_optional_dtype_column_accepts_nulls(schema: type):
+    df = pd.DataFrame({"value": pd.array([1, None, 3], dtype="Int64")})
+
+    pd.testing.assert_frame_equal(pd.DataFrame(DataFrame[schema](df)), df)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(pd.Series(pd.Categorical(["a", None])), id="category"),
+        pytest.param(pd.Series(pd.array(["a", None], dtype=pd.StringDtype())), id="string"),
+        pytest.param(pd.Series(pd.to_datetime(["2024-01-01", None]).tz_localize("UTC")), id="tz"),
+    ],
+)
+def test_non_optional_dtype_class_column_rejects_nulls_of_any_dtype(values: pd.Series):
+    dtype_class = type(values.dtype)
+    schema = type("Schema", (cast(type, Protocol),), {"__annotations__": {"a": dtype_class}})
+
+    with pytest.raises(ValidationError, match="is non-optional but contains null values"):
+        DataFrame[schema](pd.DataFrame({"a": values}))

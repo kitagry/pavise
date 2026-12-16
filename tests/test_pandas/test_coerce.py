@@ -1,7 +1,7 @@
 """Tests for DataFrame[Schema].coerce, which converts columns to the schema's types losslessly."""
 
 from datetime import datetime, timedelta
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Optional, Protocol
 
 import pandas as pd
 import pandas.testing as pdt
@@ -240,7 +240,7 @@ def test_coerce_converts_the_values_of_a_literal() -> None:
 
 def test_coerce_converts_to_an_annotated_masked_dtype() -> None:
     class NullableInts(Protocol):
-        a: pd.Int64Dtype()  # type: ignore[valid-type]
+        a: Optional[pd.Int64Dtype()]  # type: ignore[valid-type]  # noqa: UP045
 
     coerced = DataFrame[NullableInts].coerce(pd.DataFrame({"a": [1.0, None]}))
 

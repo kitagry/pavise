@@ -72,7 +72,9 @@ You can use polars data types directly:
    )
    validated_df = DataFrame[Schema](df)
 
-This gives you precise control over the polars dtype.
+This gives you precise control over the polars dtype. As for other columns, a column that may
+hold nulls is declared ``Optional``: ``value: pl.Int64`` rejects ``[1, None]``, while
+``value: Optional[pl.Int64]`` accepts it.
 
 Parameterized dtypes such as ``pl.List(pl.Utf8)``, ``pl.Struct({...})`` or
 ``pl.Array(pl.Int64, 2)`` can be written as instances, which the column's dtype must equal.
