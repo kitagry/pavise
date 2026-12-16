@@ -88,24 +88,11 @@ def _literal_fits_all_null(series: pd.Series, column: SchemaColumn) -> bool:
 
 
 def _all_null_extension_dtype(
-    series: pd.Series, base_type: Any, column: SchemaColumn
+    series: pd.Series, dtype: Any, column: SchemaColumn
 ) -> pd.Series | None:
     """A column of only nulls rebuilt in the ExtensionDtype it is declared with, which loses no
     values, or None if it is declared otherwise, holds values or has that dtype already."""
-    if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
-        if type(series.dtype) is base_type:
-            return None
-        try:
-            dtype = base_type()
-        except TypeError:
-            # Such as DatetimeTZDtype, ArrowDtype and PeriodDtype, which need a time zone, an
-            # Arrow type or a frequency: no dtype can be chosen, so validation reports it
-            return None
-    elif isinstance(base_type, pd.api.extensions.ExtensionDtype):
-        if series.dtype == base_type:
-            return None
-        dtype = base_type
-    else:
+    if not isinstance(dtype, pd.api.extensions.ExtensionDtype) or series.dtype == dtype:
         return None
     # A required column holding nulls cannot be made valid; validation reports its nulls
     if not is_all_null(series) or (not column.nullable and len(series) > 0):
@@ -127,6 +114,17 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
         return None
     base_type = literal_base_type(column.base_type)
 
+    if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
+        # Validation accepts any instance of a dtype class, such as pyarrow strings
+        if type(series.dtype) is base_type:
+            return None
+        try:
+            # Read as its default instance, as make_empty() does
+            base_type = base_type()
+        except TypeError:
+            # Such as DatetimeTZDtype, ArrowDtype and PeriodDtype, which need a time zone, an
+            # Arrow type or a frequency: no dtype can be chosen, so validation reports it
+            return None
     rebuilt = _all_null_extension_dtype(series, base_type, column)
     if rebuilt is not None:
         return rebuilt
@@ -168,12 +166,31 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
 def _inferred(series: pd.Series) -> pd.Series:
     """The column in the dtype its values infer to, if it holds Python objects or categories."""
     if series.dtype == object or isinstance(series.dtype, pd.CategoricalDtype):
-        inferred = _objects(series).infer_objects()
+        objects = _objects(series)
+        inferred = objects.infer_objects()
         # infer_objects keeps bools with nulls as objects, while boolean holds them.
         if inferred.dtype == object and pd.api.types.infer_dtype(inferred) == "boolean":
             return inferred.astype("boolean")
+        if inferred.dtype == np.float64 and objects.isna().any():
+            # infer_objects gives ints with nulls float64, which rounds those beyond 2**53
+            ints = _masked_ints(objects)
+            return inferred if ints is None else ints
         return inferred
     return series
+
+
+def _masked_ints(objects: pd.Series) -> pd.Series | None:
+    """Python ints with None as Int64 (UInt64 beyond its range), or None if they are not
+    such ints or neither dtype holds them."""
+    # "integer" leaves out bools and floats, which infer as "mixed-integer" and the like
+    if pd.api.types.infer_dtype(objects, skipna=True) != "integer":
+        return None
+    for dtype in ("Int64", "UInt64"):
+        try:
+            return objects.astype(dtype)
+        except (OverflowError, TypeError, ValueError):
+            continue
+    return None
 
 
 def _objects(series: pd.Series) -> pd.Series:
@@ -198,6 +215,11 @@ def _coerce_to_extension_dtype(
         return converted
     if _numpy_dtype(dtype) is not None:
         return _coerce_number(series, inferred, dtype, str(dtype))
+    if isinstance(dtype, pd.StringDtype):
+        # Strings keep their values in any string dtype; other objects are never turned into
+        # strings, as numbers are not
+        if pd.api.types.infer_dtype(inferred, skipna=True) in ("string", "empty"):
+            return inferred.astype(dtype)
     return None
 
 
@@ -234,8 +256,8 @@ def _coerce_number(
     # int64 and uint64 wrap into each other and back, keeping only the bits.
     lost |= (converted < 0) != (values < 0)
     if original.dtype == object or isinstance(original.dtype, pd.CategoricalDtype):
-        # infer_objects gives ints with nulls float64, which rounds those beyond 2**53, so
-        # compare with the Python objects as given.
+        # infer_objects gives ints mixed with floats float64, which rounds those beyond
+        # 2**53, so compare with the Python objects as given.
         # to_numpy(dtype=object) of a categorical goes through float64 as well.
         lost |= converted.astype(object) != _objects(original).to_numpy()
     _raise_if_lost(original, lost & ~na, type_name)
