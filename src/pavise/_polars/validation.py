@@ -420,11 +420,6 @@ def _check_lazyframe_column_type(
     elif not is_dtype_annotation(base_type) and get_origin(base_type) is not Literal:
         _check_supported_types((base_type,), col_name)
 
-    # Orderability depends only on the dtype, so reject it here instead of waiting for collect()
-    for validator in validators:
-        if isinstance(validator, BOUND_VALIDATORS):
-            require_orderable_dtype(col_dtype, validator, col_name)
-
     if is_dtype_annotation(base_type):
         if col_dtype != base_type:
             raise ValidationError(
@@ -449,6 +444,14 @@ def _check_lazyframe_column_type(
             column_name=col_name,
             check="dtype",
         )
+
+    # Orderability depends only on the dtype, so reject it here instead of waiting for collect().
+    # After the dtype, as DataFrame[S] runs the validators only on a column of the right type.
+    # Each on its own, as DataFrame[S] reports every validator that fails.
+    for validator in validators:
+        if isinstance(validator, BOUND_VALIDATORS):
+            with errors.check():
+                require_orderable_dtype(col_dtype, validator, col_name)
 
 
 def _invalid_value_mask(

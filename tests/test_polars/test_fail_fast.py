@@ -180,8 +180,30 @@ def test_lazyframe_fail_fast_false_raises_every_schema_error():
     assert _messages(exc_info.value) == [
         "Column 'id': expected int, got Float64",
         "Column 'name': missing",
-        "Column 'age': Ge requires a numeric or temporal column, got String",
+        "Column 'age': expected int, got String",
     ]
+
+
+class TwoBounds(Protocol):
+    a: Annotated[Literal[1, 2] | None, Ge(0), Le(5)]
+
+
+def test_lazyframe_fail_fast_false_raises_every_bound_error_as_dataframe_does():
+    df = pl.DataFrame({"a": pl.Series([None], dtype=pl.Null)})
+
+    with pytest.raises(ValidationErrorGroup) as frame_info:
+        DataFrame[TwoBounds](df, fail_fast=False)
+    with pytest.raises(ValidationErrorGroup) as lazy_info:
+        LazyFrame[TwoBounds](df.lazy(), fail_fast=False)
+
+    assert (
+        _messages(lazy_info.value)
+        == _messages(frame_info.value)
+        == [
+            "Column 'a': Ge requires a numeric or temporal column, got Null",
+            "Column 'a': Le requires a numeric or temporal column, got Null",
+        ]
+    )
 
 
 def test_lazyframe_fail_fast_false_reports_extra_columns_in_strict_mode():
