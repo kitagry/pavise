@@ -186,18 +186,16 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
             dtype = _get_dtype_for_type(base_type)
             columns[col_name] = pd.Series([], dtype=dtype)
 
-        # Create pandas DataFrame first, set index name, then convert to typed DataFrame
+        # Create pandas DataFrame first, set the index, then convert to typed DataFrame
         raw_df = pd.DataFrame(columns)
-        if index_name is not None:
-            if isinstance(index_name, tuple):
-                # MultiIndex: create empty MultiIndex with names
-                level_types = get_args(index_base_type)
-                level_arrays = [
-                    pd.array([], dtype=_get_dtype_for_type(level_type))
-                    for level_type in level_types
-                ]
-                raw_df.index = pd.MultiIndex.from_arrays(level_arrays, names=list(index_name))
-            else:
-                # Single index: set index name
-                raw_df.index.name = index_name
+        if get_origin(index_base_type) is tuple:
+            # MultiIndex, named or not: create empty MultiIndex with the levels' dtypes
+            level_types = get_args(index_base_type)
+            level_arrays = [
+                pd.array([], dtype=_get_dtype_for_type(level_type)) for level_type in level_types
+            ]
+            names = list(index_name) if isinstance(index_name, tuple) else None
+            raw_df.index = pd.MultiIndex.from_arrays(level_arrays, names=names)
+        elif index_base_type is not None:
+            raw_df.index = pd.Index([], dtype=_get_dtype_for_type(index_base_type), name=index_name)
         return cls(raw_df)
