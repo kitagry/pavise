@@ -690,10 +690,7 @@ def all_null_fits(series: pd.Series, types: tuple[Any, ...]) -> bool:
     if isinstance(series.dtype, pd.CategoricalDtype):
         # A category column holds values of the dtype of its categories
         series = pd.Series(series.cat.categories, dtype=series.cat.categories.dtype)
-    return any(
-        _is_untyped_all_null(series, t) or (t in TYPE_CHECKERS and TYPE_CHECKERS[t].dtype(series))
-        for t in types
-    )
+    return any(_is_untyped_all_null(series, t) or TYPE_CHECKERS[t].dtype(series) for t in types)
 
 
 def _check_all_null_dtype(series: pd.Series, types: tuple[Any, ...], col_name: str) -> None:

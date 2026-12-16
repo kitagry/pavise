@@ -502,8 +502,9 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
   ``Int64`` and ``Optional[bool]`` becomes ``boolean``. A non-optional column holding nulls
   is not converted, so validation reports the nulls.
 * A column holding only nulls (or no rows) has no values to lose, so it is rebuilt in the
-  declared type whatever its dtype: in the type of its values for a ``Literal`` column,
-  including List and Struct columns. A union column of only nulls in a dtype none of its
+  declared type whatever its dtype. This includes List and Struct columns and columns
+  declared with a dtype such as ``pd.Int64Dtype`` or ``pl.Date``, and a ``Literal`` column
+  is rebuilt in the type of its values. A union column of only nulls in a dtype none of its
   members has is rebuilt as ``object`` with pandas and ``Null`` with polars. A non-optional
   one still fails validation for its nulls.
 * Columns that already have the schema's type, union columns holding values, List and

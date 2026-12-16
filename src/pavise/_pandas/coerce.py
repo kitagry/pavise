@@ -87,12 +87,49 @@ def _literal_fits_all_null(series: pd.Series, column: SchemaColumn) -> bool:
     return all_null_fits(series, literal_types(get_args(column.base_type)))
 
 
+def _all_null_extension_dtype(
+    series: pd.Series, base_type: Any, column: SchemaColumn
+) -> pd.Series | None:
+    """A column of only nulls rebuilt in the ExtensionDtype it is declared with, which loses no
+    values, or None if it is declared otherwise, holds values or has that dtype already."""
+    if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
+        if type(series.dtype) is base_type:
+            return None
+        try:
+            dtype = base_type()
+        except TypeError:
+            # Such as DatetimeTZDtype, ArrowDtype and PeriodDtype, which need a time zone, an
+            # Arrow type or a frequency: no dtype can be chosen, so validation reports it
+            return None
+    elif isinstance(base_type, pd.api.extensions.ExtensionDtype):
+        if series.dtype == base_type:
+            return None
+        dtype = base_type
+    else:
+        return None
+    # A required column holding nulls cannot be made valid; validation reports its nulls
+    if not is_all_null(series) or (not column.nullable and len(series) > 0):
+        return None
+    try:
+        rebuilt = pd.Series(
+            pd.array([None] * len(series), dtype=dtype), index=series.index, name=series.name
+        )
+    except (TypeError, ValueError):
+        # A dtype that cannot hold nulls, such as interval[int64] or Sparse[int64, 0]
+        return None
+    # Sparse[bool, False] turns the nulls into its fill value, which would change the values
+    return rebuilt if is_all_null(rebuilt) else None
+
+
 def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
     """The column converted to its declared type, or None to leave it as it is."""
     if _literal_fits_all_null(series, column):
         return None
     base_type = literal_base_type(column.base_type)
 
+    rebuilt = _all_null_extension_dtype(series, base_type, column)
+    if rebuilt is not None:
+        return rebuilt
     if isinstance(base_type, pd.api.extensions.ExtensionDtype):
         if series.dtype == base_type:
             return None

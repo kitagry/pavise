@@ -539,7 +539,7 @@ def all_null_fits(series: pl.Series, types: tuple[Any, ...]) -> bool:
     if str in types and isinstance(series.dtype, (pl.Categorical, pl.Enum)):
         # As for the values, which the Literal check reads as strings
         return True
-    return any(t in TYPE_CHECKERS and TYPE_CHECKERS[t].dtype(series.dtype) for t in types)
+    return any(TYPE_CHECKERS[t].dtype(series.dtype) for t in types)
 
 
 def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: str) -> None:

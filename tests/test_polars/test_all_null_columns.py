@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Optional, Protocol
 
 import polars as pl
 import pytest
@@ -209,3 +209,51 @@ def test_coerce_leaves_an_all_null_literal_column_that_validation_accepts():
     coerced = DataFrame[MixedLiteral].coerce(df)
 
     assert coerced.schema == df.schema
+
+
+class DtypeAnnotated(Protocol):
+    day: pl.Date | None
+    # Optional[...], since an instance has no | operator
+    at: Optional[pl.Datetime("us", "UTC")]  # type: ignore[valid-type]  # noqa: UP045
+    span: pl.Duration | None
+    tag: pl.Categorical | None
+    small: pl.Int8 | None
+
+
+@pytest.mark.parametrize("dtype", [pl.String, pl.Float64, pl.Null])
+def test_coerce_rebuilds_an_all_null_column_declared_with_a_dtype(dtype: type[pl.DataType]):
+    df = pl.DataFrame(
+        {c: pl.Series([None, None], dtype=dtype) for c in ("day", "at", "span", "tag", "small")}
+    )
+
+    coerced = DataFrame[DtypeAnnotated].coerce(df)
+
+    assert coerced.schema["day"] == pl.Date
+    assert coerced.schema["at"] == pl.Datetime("us", "UTC")
+    assert coerced.schema["span"] == pl.Duration
+    assert coerced.schema["tag"] == pl.Categorical
+    assert coerced.schema["small"] == pl.Int8
+
+
+class DtypeClassNeedingArguments(Protocol):
+    tag: pl.Enum | None
+    items: pl.List | None
+
+
+@pytest.mark.parametrize("dtype", [pl.String, pl.Null])
+def test_coerce_leaves_an_all_null_column_of_a_dtype_class_it_cannot_build(
+    dtype: type[pl.DataType],
+):
+    """pl.Enum and pl.List need arguments (categories, an inner dtype) to make a dtype"""
+    df = pl.DataFrame({c: pl.Series([None, None], dtype=dtype) for c in ("tag", "items")})
+
+    with pytest.raises(ValidationError, match="^Column 'tag': expected Enum"):
+        DataFrame[DtypeClassNeedingArguments].coerce(df)
+
+
+def test_coerce_passes_a_column_of_a_dtype_class_that_needs_arguments():
+    df = pl.DataFrame({"tag": pl.Series(["x"], dtype=pl.Enum(["x"])), "items": [[1]]})
+
+    coerced = DataFrame[DtypeClassNeedingArguments].coerce(df)
+
+    assert_frame_equal(coerced, df)

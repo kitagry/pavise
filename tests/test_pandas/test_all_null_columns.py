@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Optional, Protocol, cast
 
 import pandas as pd
 import pandas.testing as pdt
@@ -227,3 +227,42 @@ def test_coerce_leaves_an_all_null_literal_column_that_validation_accepts():
     coerced = DataFrame[MixedLiteral].coerce(df)
 
     assert str(coerced["a"].dtype) == "Int64"
+
+
+class DtypeAnnotated(Protocol):
+    count: pd.Int64Dtype | None
+    # Optional[...], since an instance has no | operator
+    at: Optional[pd.DatetimeTZDtype("ns", "UTC")]  # type: ignore[valid-type]  # noqa: UP045
+
+
+@pytest.mark.parametrize("dtype", ["string", "float64", "object"])
+def test_coerce_rebuilds_an_all_null_column_declared_with_a_dtype(dtype: str):
+    df = pd.DataFrame({c: pd.array([None, None], dtype=dtype) for c in ("count", "at")})
+
+    coerced = DataFrame[DtypeAnnotated].coerce(df)
+
+    assert str(coerced["count"].dtype) == "Int64"
+    assert str(coerced["at"].dtype) == "datetime64[ns, UTC]"
+
+
+@pytest.mark.parametrize("dtype_class", [pd.DatetimeTZDtype, pd.ArrowDtype, pd.PeriodDtype])
+def test_coerce_leaves_an_all_null_column_of_a_dtype_class_it_cannot_build(dtype_class: type):
+    """Such a class needs arguments (a time zone, an Arrow type, a frequency) to make a dtype"""
+    schema = type("Schema", (cast(type, Protocol),), {"__annotations__": {"a": dtype_class | None}})
+
+    with pytest.raises(ValidationError, match="^Column 'a': expected"):
+        DataFrame[schema].coerce(pd.DataFrame({"a": pd.array([None, None], dtype="string")}))
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [pd.SparseDtype("bool", False), pd.SparseDtype("int64", 0), pd.IntervalDtype("int64")],
+    ids=str,
+)
+def test_coerce_leaves_an_all_null_column_of_a_dtype_that_cannot_hold_nulls(dtype: object):
+    """Rebuilding would fail, or turn the nulls into the fill value (False for Sparse[bool])"""
+    annotations = {"a": Optional[dtype]}  # noqa: UP045
+    schema = type("Schema", (cast(type, Protocol),), {"__annotations__": annotations})
+
+    with pytest.raises(ValidationError, match="^Column 'a': expected"):
+        DataFrame[schema].coerce(pd.DataFrame({"a": pd.array([None, None], dtype="object")}))
