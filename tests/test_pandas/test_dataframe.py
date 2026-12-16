@@ -858,6 +858,32 @@ def test_empty_creates_empty_dataframe_with_index_name():
     assert "value" in result.columns
 
 
+@pytest.mark.parametrize(
+    ("index_type", "dtype"),
+    [
+        (int, "int64"),
+        (float, "float64"),
+        (str, "object"),
+        (bool, "bool"),
+        (datetime, "datetime64[ns]"),
+        (date, "object"),
+        (timedelta, "timedelta64[ns]"),
+        (Optional[int], "int64"),
+        (Annotated[str, "user_id"], "object"),
+        (Annotated[float, Range(0, 1)], "float64"),
+    ],
+)
+def test_make_empty_gives_the_index_its_declared_dtype(index_type: Any, dtype: str):
+    """DataFrame.make_empty() gives the index the dtype of its declared type, so it validates"""
+
+    # Written functionally, as annotations here are strings that cannot name a local
+    Schema = TypedDict("Schema", {"__index__": index_type, "value": int})  # pyright: ignore[reportInvalidTypeForm]
+
+    result = DataFrame[Schema].make_empty()
+
+    assert result.index.dtype == dtype
+
+
 def test_empty_creates_empty_dataframe_with_multiindex_names():
     """DataFrame.make_empty() creates an empty DataFrame with MultiIndex names"""
     result = DataFrame[MultiIndexWithNamesSchema].make_empty()
@@ -866,6 +892,18 @@ def test_empty_creates_empty_dataframe_with_multiindex_names():
     assert result.index.names == ["region", "user_id"]
     assert len(result) == 0
     assert "value" in result.columns
+
+
+@pytest.mark.parametrize("index_type", [tuple[str, int], Optional[tuple[str, int]]])
+def test_make_empty_creates_an_unnamed_multiindex(index_type: Any):
+    """DataFrame.make_empty() creates a MultiIndex for a tuple index declared without names"""
+    Schema = TypedDict("Schema", {"__index__": index_type, "value": int})  # pyright: ignore[reportInvalidTypeForm]
+
+    result = DataFrame[Schema].make_empty()
+
+    assert isinstance(result.index, pd.MultiIndex)
+    assert result.index.names == [None, None]
+    assert list(result.index.dtypes) == ["object", "int64"]
 
 
 class AnyTypeSchema(Protocol):
