@@ -33,8 +33,15 @@ def _pandas_series(plan: ColumnPlan, values: np.ndarray, nulls: np.ndarray | Non
             name=plan.name,
             dtype=object if plan.dtype is None else plan.dtype,
         )
+    if plan.kind == "date" and plan.dtype is None:
+        # datetime.date objects, as pavise gives an empty date column
+        return pd.Series(
+            _with_nulls(values.astype("datetime64[D]").astype(object), nulls),
+            name=plan.name,
+            dtype=object,
+        )
     if plan.kind in ("datetime", "date"):
-        # pandas' default unit, which is also what pavise gives an empty date column
+        # pandas' default unit, which is also what pavise gives an empty datetime column
         values = values.astype("datetime64[ns]")
     elif plan.kind == "timedelta":
         values = values.astype("timedelta64[ns]")

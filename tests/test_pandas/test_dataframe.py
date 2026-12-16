@@ -720,6 +720,28 @@ def test_empty_creates_empty_dataframe_with_basic_types():
     pd.testing.assert_frame_equal(result, expected)
 
 
+class DayColumns(Protocol):
+    day: date
+    maybe_day: date | None
+
+
+def test_empty_gives_a_date_column_the_dtype_of_date_objects():
+    """A date column holds datetime.date objects, which compare with dates"""
+    result = DataFrame[DayColumns].make_empty()
+
+    expected = pd.DataFrame(
+        {"day": pd.Series([], dtype="object"), "maybe_day": pd.Series([], dtype="object")}
+    )
+    pd.testing.assert_frame_equal(result, expected)
+    assert (result["day"] < date(2024, 1, 1)).empty
+
+
+def test_date_column_accepts_datetime64_and_date_objects():
+    DataFrame[DayColumns](
+        pd.DataFrame({"day": pd.to_datetime(["2024-01-01"]), "maybe_day": [date(2024, 1, 1)]})
+    )
+
+
 def test_empty_creates_empty_dataframe_with_optional_types():
     """DataFrame.make_empty() creates an empty DataFrame with Optional types"""
     result = DataFrame[OptionalSchema].make_empty()
@@ -790,7 +812,7 @@ def test_empty_creates_empty_dataframe_with_datetime_types():
     expected = pd.DataFrame(
         {
             "created_at": pd.Series([], dtype="datetime64[ns]"),
-            "event_date": pd.Series([], dtype="datetime64[ns]"),
+            "event_date": pd.Series([], dtype="object"),
             "duration": pd.Series([], dtype="timedelta64[ns]"),
         }
     )

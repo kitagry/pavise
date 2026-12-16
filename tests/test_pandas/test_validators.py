@@ -1619,3 +1619,65 @@ def test_float_columns_reject_bounds_that_are_not_numbers(dtype: str, bound: Any
 
     with pytest.raises(ValidationError, match="cannot be compared"):
         DataFrame[Schema](pd.DataFrame({"value": np.array([5.0], dtype=dtype)}))
+
+
+class DayAfterNoon(Protocol):
+    day: Annotated[date, Gt(datetime(2020, 1, 1, 12))]
+
+
+class DayInNumpyRange(Protocol):
+    day: Annotated[
+        date,
+        Range(np.datetime64("2020-01-01T12:00"), np.datetime64("2020-01-31")),  # pyright: ignore[reportArgumentType]
+    ]
+
+
+class OptionalDayAfterNoon(Protocol):
+    day: Annotated[date | None, Gt(datetime(2020, 1, 1, 12))]
+
+
+@pytest.mark.parametrize("schema", [DayAfterNoon, DayInNumpyRange])
+def test_instant_bounds_compare_with_date_objects_as_midnights(schema: type):
+    """As they do with a datetime64 column: date objects are the dtype of a date column"""
+    DataFrame[schema](pd.DataFrame({"day": [date(2020, 1, 2)]}, dtype=object))
+    with pytest.raises(ValidationError, match=r"Column 'day'[\s\S]*Row 0: 2020-01-01$"):
+        DataFrame[schema](pd.DataFrame({"day": [date(2020, 1, 1), date(2020, 1, 2)]}, dtype=object))
+
+
+def test_instant_bounds_skip_null_date_objects():
+    DataFrame[OptionalDayAfterNoon](pd.DataFrame({"day": [date(2020, 1, 2), None]}, dtype=object))
+
+
+def test_aware_bound_cannot_be_compared_with_date_objects():
+    class Schema(Protocol):
+        day: Annotated[date, Gt(datetime(2020, 1, 1, tzinfo=UTC))]
+
+    with pytest.raises(ValidationError, match="cannot be compared"):
+        DataFrame[Schema](pd.DataFrame({"day": [date(2020, 1, 2)]}, dtype=object))
+
+
+@pytest.mark.parametrize("values", [[], [None, None]])
+def test_bounds_accept_a_date_column_without_values(values: list[None]):
+    """make_empty() gives a date column object dtype, which holds no value to infer from"""
+    DataFrame[OptionalDayAfterNoon](pd.DataFrame({"day": pd.Series(values, dtype=object)}))
+    DataFrame[DayInNumpyRange](DataFrame[DayInNumpyRange].make_empty())
+
+
+class DayAfterNanosecondEpoch(Protocol):
+    day: Annotated[date, Gt(np.datetime64("2020-01-01T00:00:00.000000000"))]  # pyright: ignore[reportArgumentType]
+
+
+def test_instant_bounds_compare_with_date_objects_beyond_the_nanosecond_range():
+    """Dates beyond 1678-2262 would overflow if converted to the bound's nanoseconds"""
+    DataFrame[DayAfterNanosecondEpoch](pd.DataFrame({"day": [date(3000, 1, 1)]}, dtype=object))
+    with pytest.raises(ValidationError, match=r"Row 0: 1000-01-01$"):
+        DataFrame[DayAfterNanosecondEpoch](pd.DataFrame({"day": [date(1000, 1, 1)]}, dtype=object))
+
+
+def test_timestamp_bounds_keep_their_nanoseconds_against_date_objects():
+    class Schema(Protocol):
+        day: Annotated[date, Lt(pd.Timestamp("2020-01-01 00:00:00.000000001"))]  # pyright: ignore[reportArgumentType]
+
+    DataFrame[Schema](pd.DataFrame({"day": [date(2020, 1, 1)]}, dtype=object))
+    with pytest.raises(ValidationError, match=r"Row 0: 2020-01-02$"):
+        DataFrame[Schema](pd.DataFrame({"day": [date(2020, 1, 2)]}, dtype=object))

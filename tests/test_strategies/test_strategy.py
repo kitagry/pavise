@@ -157,6 +157,16 @@ def test_generate_dates_times_and_nullable_bools(backend: Backend, edges: bool):
     assert len(df) == 500
 
 
+def test_pandas_dates_are_date_objects():
+    """As make_empty() gives a date column, so that it compares with datetime.date"""
+    df = generate(TemporalSchema, "pandas", rows=200, seed=2, null_rate=0.2)
+
+    for name in ("day", "maybe_day"):
+        assert df[name].dtype == object, name
+        assert {type(v) for v in column(df, name)} <= {date, type(None)}, name
+    assert null_count(df, "maybe_day") > 0
+
+
 class BoundsSchema(Protocol):
     small: Annotated[int, Range(0, 10)]
     positive: Annotated[float, Gt(0)]

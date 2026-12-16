@@ -139,7 +139,7 @@ def _find_violation(
     schema_type: Any,
 ) -> Violation | None:
     if isinstance(validator, _BOUND_VALIDATORS):
-        _require_orderable(series, validator, col_name)
+        _require_orderable(series, validator, col_name, schema_type)
 
     if isinstance(validator, Range):
         violation = _find_range(series, validator, col_name)
@@ -398,7 +398,7 @@ def _to_python_scalar(value: Any) -> Any:
     return value
 
 
-def _require_orderable(series: pd.Series, validator: Any, col_name: str) -> None:
+def _require_orderable(series: pd.Series, validator: Any, col_name: str, schema_type: Any) -> None:
     """Reject columns that cannot be meaningfully ordered against a bound."""
     # bool counts as numeric in pandas but not in polars; exclude it so both backends agree
     if pd.api.types.is_bool_dtype(series):
@@ -413,7 +413,11 @@ def _require_orderable(series: pd.Series, validator: Any, col_name: str) -> None
         orderable = True
     elif series.dtype == object:
         # Any-typed or Decimal columns land in object dtype; polars accepts the equivalent dtypes
-        orderable = pd.api.types.infer_dtype(series, skipna=True) in _ORDERABLE_OBJECT_KINDS
+        kind = pd.api.types.infer_dtype(series, skipna=True)
+        # An empty or all-null date column, as make_empty() gives it, has no value to infer from
+        orderable = kind in _ORDERABLE_OBJECT_KINDS or (
+            kind == "empty" and _holds_dates(schema_type)
+        )
     else:
         orderable = False
     if not orderable:
@@ -465,6 +469,8 @@ def _compare(
                 compared = np.array(numpy_temporal_in_unit(bound, "ns", op)).astype(
                     f"{bound.dtype.kind}8[ns]"
                 )[()]
+        if isinstance(bound, (datetime, np.datetime64)) and _holds_date_objects(series):
+            return _compare_as_midnights(series, op, bound)
         if (
             isinstance(bound, date)
             and not isinstance(bound, datetime)
@@ -490,6 +496,36 @@ def _compare(
             f"{series.dtype} values",
             column_name=col_name,
         ) from e
+
+
+def _holds_date_objects(series: pd.Series) -> bool:
+    """Whether the series is an object column of datetime.date values and nulls."""
+    if series.dtype != object:
+        return False
+    # infer_dtype counts datetimes among dates, which would lose their time of day below
+    return all(type(value) is date for value in series.dropna())
+
+
+def _compare_as_midnights(
+    series: pd.Series, op: Callable[[Any, Any], Any], bound: Any
+) -> pd.Series:
+    """
+    Compare date objects with an instant as their midnights, as a datetime64 column does.
+
+    Python refuses to compare a date with a datetime. numpy would convert the days to the
+    instant's unit, which overflows silently for dates beyond 1678-2262 in nanoseconds, so the
+    instant is counted in days instead, rounded so that the comparison stays exact.
+    """
+    if isinstance(bound, datetime):
+        if bound.tzinfo is not None:
+            # As a timezone-naive datetime64 column refuses it, since that would assume a time
+            # zone
+            raise TypeError(f"{bound!r} has a time zone")
+        # numpy reads a Timestamp as a datetime, dropping its nanoseconds
+        bound = bound.to_datetime64() if isinstance(bound, pd.Timestamp) else np.datetime64(bound)
+    days = np.array(series.where(series.notna(), None).tolist(), dtype="datetime64[D]")
+    compared = np.datetime64(numpy_temporal_in_unit(bound, "D", op), "D")
+    return pd.Series(op(days, compared), index=series.index) & series.notna()
 
 
 def _bound_in_float_precision(series: pd.Series, bound: Any) -> Any:
