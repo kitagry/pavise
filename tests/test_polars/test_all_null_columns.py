@@ -8,6 +8,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
+from pavise.checks import Check, Checked
 from pavise.exceptions import ValidationError
 from pavise.polars import DataFrame, LazyFrame
 from pavise.validators import Ge, MaxLen
@@ -330,3 +331,24 @@ def test_coerce_passes_a_column_of_a_dtype_class_that_needs_arguments():
     coerced = DataFrame[DtypeClassNeedingArguments].coerce(df)
 
     assert_frame_equal(coerced, df)
+
+
+class AlwaysPasses(Check):
+    def __call__(self, df: pl.DataFrame) -> pl.Expr:
+        return pl.lit(True)
+
+
+class CheckedUnion(Checked[AlwaysPasses], Protocol):
+    a: int | str | None
+
+
+@pytest.mark.parametrize("dtype", [pl.Float64, pl.Datetime])
+def test_coerce_rebuilds_an_all_null_column_in_one_chunk(dtype: type[pl.DataType]):
+    """polars < 1.9 leaves an all-null Null series in two chunks, over which a pl.lit in
+    the returned DataFrame would be evaluated once per chunk (pavise#268)"""
+    df = pl.DataFrame({"a": pl.Series([None] * 9, dtype=dtype)})
+
+    coerced = DataFrame[CheckedUnion].coerce(df)
+
+    assert coerced["a"].n_chunks() == 1
+    assert coerced.height == 9

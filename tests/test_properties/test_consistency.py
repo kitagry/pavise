@@ -27,7 +27,6 @@ from pavise.polars import LazyFrame
 from .schemas import (
     SCALARS,
     Backend,
-    EveryRowPasses,
     SchemaSpec,
     build,
     schema_specs,
@@ -40,7 +39,6 @@ SETTINGS = settings(
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
-OLD_POLARS = tuple(int(part) for part in pl.__version__.split(".")[:2]) < (1, 9)
 FRAMES = {"pandas": PandasDataFrame, "polars": PolarsDataFrame}
 BACKENDS = pytest.mark.parametrize("backend", ["pandas", "polars"])
 
@@ -200,9 +198,6 @@ def test_coerce_gives_valid_dataframes_with_the_same_values(backend: Backend, da
         else:
             changed = changed.with_columns(series)
 
-    # polars before 1.9 evaluates pl.lit once per chunk of the all-null column that coerce
-    # builds: #268
-    assume(not (backend == "polars" and EveryRowPasses in spec.checks and OLD_POLARS))
     try:
         coerced = frame.coerce(changed)
     except ValidationError:
