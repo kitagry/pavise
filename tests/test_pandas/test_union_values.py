@@ -72,3 +72,11 @@ def test_int_column_of_bools_lists_the_bools_as_samples():
         "Column 'a': expected int, got bool\n\n"
         "Sample invalid values (showing first 1 of 1):\n  Row 0: True"
     )
+
+
+def test_union_rejects_numpy_timedelta_for_int():
+    """numpy counts timedelta64 as an integer, but it is a duration"""
+    df = pd.DataFrame({"a": pd.Series([np.timedelta64(5, "D"), "x"], dtype=object)})
+
+    with pytest.raises(ValidationError, match="^" + re.escape("Column 'a': expected int | str")):
+        DataFrame[IntOrStr](df)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -20,18 +21,36 @@ class TypeChecker:
     value: Callable[[object], bool]  # Check individual values
 
 
+def _is_numpy_scalar(value: object, kind: str) -> bool:
+    """
+    Whether ``value`` is a numpy scalar of ``kind`` ("integer", "floating" or "bool_"), which
+    pandas reads as a value of that type. numpy is optional with polars, and a value cannot be
+    a numpy scalar unless numpy is imported, so it is not imported here.
+    """
+    np = sys.modules.get("numpy")
+    # np.timedelta64 subclasses np.signedinteger, while a duration is no int
+    return (
+        np is not None
+        and isinstance(value, getattr(np, kind))
+        and not isinstance(value, np.timedelta64)
+    )
+
+
 TYPE_CHECKERS = {
     int: TypeChecker(
         dtype=lambda dtype: (
             dtype
             in (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64)
         ),
-        value=lambda x: isinstance(x, int) and not isinstance(x, bool),
+        # np.bool_ is no np.integer, as bool is no int here
+        value=lambda x: (
+            (isinstance(x, int) and not isinstance(x, bool)) or _is_numpy_scalar(x, "integer")
+        ),
     ),
     float: TypeChecker(
         dtype=lambda dtype: dtype in (pl.Float32, pl.Float64),
         # As a float column rejects an int column, which coerce converts (but not in a union)
-        value=lambda x: isinstance(x, float),
+        value=lambda x: isinstance(x, float) or _is_numpy_scalar(x, "floating"),
     ),
     str: TypeChecker(
         dtype=lambda dtype: dtype == pl.Utf8,
@@ -39,7 +58,7 @@ TYPE_CHECKERS = {
     ),
     bool: TypeChecker(
         dtype=lambda dtype: dtype == pl.Boolean,
-        value=lambda x: isinstance(x, bool),
+        value=lambda x: isinstance(x, bool) or _is_numpy_scalar(x, "bool_"),
     ),
     datetime: TypeChecker(
         # Equal to every Datetime, whatever its time unit and time zone
