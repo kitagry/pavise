@@ -187,3 +187,12 @@ def test_validation_error_label_names_part_of_a_column():
     )
     assert str(error) == "Index level 0 ('id'): values must be >= 0"
     assert str(error._with_path(None)) == str(error)
+
+
+def test_hidden_is_shown_as_hidden_and_stays_the_same_object_when_pickled():
+    import pickle
+
+    from pavise.exceptions import HIDDEN
+
+    assert repr(HIDDEN) == str(HIDDEN) == "<hidden>"
+    assert pickle.loads(pickle.dumps(HIDDEN)) is HIDDEN

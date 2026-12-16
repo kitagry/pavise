@@ -2,13 +2,76 @@
 
 from __future__ import annotations
 
+import dataclasses
+import enum
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, Self, cast
+from typing import Any, Final, Self, cast
 
 # The (row, value) pairs an error failed on, computed only when failure_cases is read: they
 # hold every failing row, which can be many more than the samples in the message.
 Failures = Callable[[], Iterable[tuple[Any, Any]]]
+
+# Gives what an error shows for a value or row label: the value itself, or HIDDEN
+Shown = Callable[[Any], Any]
+
+
+class _Hidden(enum.Enum):
+    # An enum member, so it stays the same object when pickled
+    HIDDEN = "<hidden>"
+
+    def __repr__(self) -> str:
+        return "<hidden>"
+
+    def __str__(self) -> str:
+        return "<hidden>"
+
+
+HIDDEN: Final = _Hidden.HIDDEN
+"""
+Given in place of a value of a ``Sensitive`` column, and of a row label of a ``Sensitive``
+index, in ``ValidationError.invalid_samples`` and ``FailureCase``. Messages show it as
+``<hidden>``.
+"""
+
+
+def _as_is(value: Any) -> Any:
+    return value
+
+
+def _render_samples(
+    base_message: str,
+    samples: list[tuple[Any, ...]],
+    total_invalid: int,
+    format_value: Callable[[Any], str],
+) -> str:
+    msg = base_message
+    # A dtype mismatch can reject a column whose values all pass the per-value check
+    if total_invalid > 0:
+        msg += f"\n\nSample invalid values (showing first {len(samples)} of {total_invalid}):"
+        msg += "".join(
+            # A hidden value cannot be formatted, such as with its length
+            f"\n  Row {idx}: {val if val is HIDDEN else format_value(val)}"
+            for idx, val in samples
+        )
+    return msg
+
+
+def _render_duplicate_keys(
+    columns: tuple[str, ...],
+    duplicates: list[tuple[dict[str, Any], list[Any], int]],
+    total_keys: int,
+) -> str:
+    noun = "key" if total_keys == 1 else "keys"
+    msg = f"Columns {columns!r} must be unique, found {total_keys} duplicate {noun}"
+    msg += f"\n\nSample duplicate keys (showing first {len(duplicates)} of {total_keys}):"
+    for key, rows, row_count in duplicates:
+        shown = ", ".join(repr(row) for row in rows)
+        if row_count > len(rows):
+            msg += f"\n  {key!r}: rows [{shown}, ...] ({row_count} rows)"
+        else:
+            msg += f"\n  {key!r}: rows [{shown}]"
+    return msg
 
 
 class PaviseError(Exception):
@@ -37,6 +100,8 @@ class FailureCase:
         row: The row that failed: the index label on pandas, the row number on polars.
             None for a failure of the whole column or DataFrame
         value: The value that failed, or None for a failure of the whole column or DataFrame
+
+    ``row`` and ``value`` are ``HIDDEN`` where they come from a ``Sensitive`` column or index.
     """
 
     column: str | None
@@ -70,22 +135,25 @@ class ValidationError(PaviseError):
         failures: Failures | None = None,
         label: str | None = None,
     ):
-        msg = base_message
-        # An explicit label names what is not a column, such as the index of a pandas DataFrame
-        shown = label
-        if shown is None and (path or column_name):
-            shown = f"Column '{path or column_name}'"
-        if shown:
-            msg = f"{shown}: {msg}"
-        super().__init__(msg)
-        self._base_message = base_message
         self.column_name = column_name
         self.path = path
+        self._label = label
+        super().__init__(self._labeled(base_message))
+        self._base_message = base_message
         self.invalid_samples = invalid_samples or []
         self.check = check
         self._failures = failures
         self._failure_cases: list[FailureCase] | None = None
-        self._label = label
+        # Gives the message again with the values and row labels shown as the functions
+        # give them, to hide them; None for a message that shows neither
+        self._render: Callable[[Shown, Shown], str] | None = None
+
+    def _labeled(self, base_message: str) -> str:
+        # An explicit label names what is not a column, such as the index of a pandas DataFrame
+        shown = self._label
+        if shown is None and (self.path or self.column_name):
+            shown = f"Column '{self.path or self.column_name}'"
+        return f"{shown}: {base_message}" if shown else base_message
 
     @property
     def failure_cases(self) -> list[FailureCase]:
@@ -112,11 +180,15 @@ class ValidationError(PaviseError):
         # failures reads the rows from the data, which is neither picklable nor wanted in
         # the pickle, so the failure cases are taken along instead
         self.failure_cases  # noqa: B018
-        return super().__reduce__()
+        cls, args, *rest = super().__reduce__()
+        if rest and isinstance(rest[0], dict):
+            # A function, which cannot be pickled, and only needed while validating
+            rest[0] = {name: v for name, v in rest[0].items() if name != "_render"}
+        return (cls, args, *rest)
 
     def _with_path(self, path: str | None) -> Self:
         """The same error reported at ``path`` inside its List or Struct column."""
-        return type(self)(
+        error = type(self)(
             self._base_message,
             self.column_name,
             self.invalid_samples,
@@ -125,6 +197,34 @@ class ValidationError(PaviseError):
             failures=self._failures,
             label=self._label,
         )
+        error._render = self._render
+        return error
+
+    def _hide(self, value: Shown, row: Shown) -> None:
+        """
+        Show each value and row label as ``value`` and ``row`` give it, in the message,
+        ``invalid_samples`` and ``failure_cases``.
+
+        The error is changed in place rather than replaced, so that no error holding the
+        values is left as its context.
+        """
+        self.invalid_samples = [(row(r), value(v)) for r, v in self.invalid_samples]
+        render = self._render
+        if render is not None:
+            self._base_message = render(value, row)
+            self.args = (self._labeled(self._base_message),)
+            self._render = lambda v, r: render(lambda x: v(value(x)), lambda x: r(row(x)))
+        failures = self._failures
+        if failures is not None:
+            self._failures = lambda: [(row(r), value(v)) for r, v in failures()]
+        if self._failure_cases is not None:
+            self._failure_cases = [
+                # A failure of the whole column has no value to hide
+                case
+                if case.row is None and case.value is None
+                else dataclasses.replace(case, row=row(case.row), value=value(case.value))
+                for case in self._failure_cases
+            ]
 
     @classmethod
     def new_with_samples(
@@ -156,13 +256,13 @@ class ValidationError(PaviseError):
         Returns:
         Formatted error message
         """
-        msg = base_message
-        # A dtype mismatch can reject a column whose values all pass the per-value check
-        if total_invalid > 0:
-            msg += f"\n\nSample invalid values (showing first {len(samples)} of {total_invalid}):"
-            msg += "".join([f"\n  Row {idx}: {format_value(val)}" for idx, val in samples])
-        return cls(
-            msg,
+
+        def render(value: Shown, row: Shown) -> str:
+            shown = [(row(r), value(v)) for r, v in samples]
+            return _render_samples(base_message, shown, total_invalid, format_value)
+
+        error = cls(
+            render(_as_is, _as_is),
             column_name=col_name,
             invalid_samples=samples,
             path=path,
@@ -170,6 +270,8 @@ class ValidationError(PaviseError):
             failures=failures,
             label=label,
         )
+        error._render = render
+        return error
 
     @classmethod
     def new_with_duplicate_keys(
@@ -190,19 +292,16 @@ class ValidationError(PaviseError):
 
         ``invalid_samples`` holds a (row label, key) tuple for each sample row.
         """
-        noun = "key" if total_keys == 1 else "keys"
-        msg = f"Columns {columns!r} must be unique, found {total_keys} duplicate {noun}"
-        msg += f"\n\nSample duplicate keys (showing first {len(duplicates)} of {total_keys}):"
-        samples: list[tuple[Any, ...]] = []
-        for key, rows, row_count in duplicates:
-            shown = ", ".join(repr(row) for row in rows)
-            if row_count > len(rows):
-                msg += f"\n  {key!r}: rows [{shown}, ...] ({row_count} rows)"
-            else:
-                msg += f"\n  {key!r}: rows [{shown}]"
-            samples.extend((row, key) for row in rows)
+        samples: list[tuple[Any, ...]] = [(row, key) for key, rows, _ in duplicates for row in rows]
         check = f"unique_key({', '.join(map(repr, columns))})"
-        return cls(msg, invalid_samples=samples, check=check, failures=failures)
+
+        def render(value: Shown, row: Shown) -> str:
+            shown = [(value(key), [row(r) for r in rows], count) for key, rows, count in duplicates]
+            return _render_duplicate_keys(columns, shown, total_keys)
+
+        error = cls(render(_as_is, _as_is), invalid_samples=samples, check=check, failures=failures)
+        error._render = render
+        return error
 
 
 # Named after ExceptionGroup, which it is, rather than with the Error suffix N818 expects

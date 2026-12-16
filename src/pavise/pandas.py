@@ -12,7 +12,7 @@ from typing import (
 
 import pandas as pd
 
-from pavise._errors import ErrorCollector
+from pavise._errors import ErrorCollector, hiding_values
 from pavise._pandas.coerce import coerce_dataframe
 from pavise._pandas.validation import INDEX_COLUMN_NAME, validate_dataframe
 from pavise._subscript import once_per_schema, reduce_by_schema
@@ -107,7 +107,8 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         """
         pd.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
-            validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
+            with hiding_values(self._schema, INDEX_COLUMN_NAME):
+                validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
@@ -133,11 +134,12 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         """
         if cls._schema is not None:
             errors = ErrorCollector(fail_fast)
-            data = coerce_dataframe(data, cls._schema, errors)
-            if errors.errors:
-                # Raises with the errors of the other columns too, leaving out the columns
-                # that failed to convert, which would only fail the type check again
-                validate_dataframe(data, cls._schema, strict, errors)
+            with hiding_values(cls._schema, INDEX_COLUMN_NAME):
+                data = coerce_dataframe(data, cls._schema, errors)
+                if errors.errors:
+                    # Raises with the errors of the other columns too, leaving out the columns
+                    # that failed to convert, which would only fail the type check again
+                    validate_dataframe(data, cls._schema, strict, errors)
         return cls(data, strict=strict, fail_fast=fail_fast)
 
     @classmethod

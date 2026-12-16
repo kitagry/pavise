@@ -19,7 +19,12 @@ from typing import (
 import numpy as np
 import pandas as pd
 
-from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
+from pavise._annotations import (
+    SchemaColumn,
+    dataframe_columns,
+    nested_column_field,
+    split_sensitive,
+)
 from pavise._errors import ErrorCollector, strict_error
 from pavise._pandas.nested import check_nested_column
 from pavise._pandas.validator_impl import (
@@ -471,7 +476,8 @@ def _extract_index_name_type_and_validators(
     if get_origin(annotation) is Annotated:
         args = get_args(annotation)
         base_type = args[0]
-        metadata = list(args[1:])
+        # Sensitive changes only how errors show values, which validation does not see
+        metadata, _ = split_sensitive(list(args[1:]))
 
         if metadata and isinstance(metadata[0], (str, tuple)):
             index_name = metadata[0]

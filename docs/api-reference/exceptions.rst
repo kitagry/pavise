@@ -65,3 +65,12 @@ One failure in a form programs can read, as listed by ``failure_cases`` (see
 
 .. autoclass:: pavise.exceptions.FailureCase
    :show-inheritance:
+
+HIDDEN
+------
+
+Given in place of the values of a ``Sensitive`` column (see
+:doc:`../user-guide/error-messages`).
+
+.. autodata:: pavise.exceptions.HIDDEN
+   :no-value:
