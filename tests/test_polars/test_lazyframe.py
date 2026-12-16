@@ -7,7 +7,7 @@ import inspect
 import time
 from collections.abc import Awaitable, Callable
 from datetime import date
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 import pytest
 
@@ -18,6 +18,7 @@ from polars.testing import assert_frame_equal
 
 from pavise.exceptions import ValidationError
 from pavise.polars import DataFrame, InProcessQuery, LazyFrame
+from pavise.validators import Range
 
 
 class SimpleSchema(Protocol):
@@ -475,6 +476,30 @@ def test_values_of_a_mixed_literal_are_checked_on_collect():
 
     with pytest.raises(ValidationError, match="expected one of"):
         lf.collect()
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        int | complex,
+        complex | str | None,
+        Annotated[int | complex, Range(0, 10)],
+        Annotated[complex, Range(0, 10)],
+    ],
+)
+def test_unsupported_type_is_rejected_on_creation_before_the_validators_as_dataframe_does(
+    annotation: Any,
+):
+    class Schema(Protocol):
+        a: annotation  # pyright: ignore[reportInvalidTypeForm]
+
+    # A dtype Range rejects, so that the unsupported type is reported before the validators
+    lf = pl.LazyFrame({"a": [[1]]})
+
+    with pytest.raises(ValidationError, match="^Column 'a': unsupported type: <class 'complex'>$"):
+        DataFrame[Schema](lf.collect())
+    with pytest.raises(ValidationError, match="^Column 'a': unsupported type: <class 'complex'>$"):
+        LazyFrame[Schema](lf)
 
 
 class ReadOnlyScore(Protocol):
