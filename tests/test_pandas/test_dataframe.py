@@ -1388,6 +1388,13 @@ class AssignedSchema(Protocol):
     unit = "points"
 
 
+class NestedClassSchema(Protocol):
+    score: int
+
+    class Config:
+        strict = True
+
+
 @pytest.mark.parametrize(
     ("schema", "member", "kind"),
     [
@@ -1398,6 +1405,7 @@ class AssignedSchema(Protocol):
         pytest.param(
             AssignedSchema, "unit", "an attribute without an annotation", id="unannotated"
         ),
+        pytest.param(NestedClassSchema, "Config", "a class", id="class"),
     ],
 )
 def test_protocol_member_that_is_no_annotation_or_property_is_rejected(
@@ -1407,6 +1415,65 @@ def test_protocol_member_that_is_no_annotation_or_property_is_rejected(
     message = rf"Column '{member}': member '{member}' is {kind}, .*annotation or a property"
     with pytest.raises(ValidationError, match=message):
         DataFrame[schema](pd.DataFrame({"score": [1]}))
+
+
+@pytest.mark.parametrize("schema", [MethodSchema, ClassMethodSchema, NestedClassSchema])
+def test_error_tells_where_helpers_go(schema: type):
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[schema](pd.DataFrame({"score": [1]}))
+
+    assert str(exc_info.value).endswith(
+        "declare columns with an annotation or a property, and put helpers outside the "
+        "schema: in a module-level function, or in a subclass that is not a Protocol"
+    )
+
+
+def test_error_tells_how_to_declare_a_constant():
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[AssignedSchema](pd.DataFrame({"score": [1]}))
+
+    assert str(exc_info.value) == (
+        "Column 'unit': member 'unit' is an attribute without an annotation, which cannot be a "
+        "column; declare columns with an annotation or a property, and constants with ClassVar"
+    )
+
+
+class ScoreColumns(Protocol):
+    user_id: int
+
+    @property
+    def score(self) -> float: ...
+
+
+class ScoresWithHelpers(ScoreColumns):
+    """Helpers on a subclass that is not a Protocol, as the error suggests"""
+
+    @classmethod
+    def example(cls) -> pd.DataFrame:
+        return pd.DataFrame({"user_id": [1], "score": [0.5]})
+
+    @property
+    def doubled(self) -> float:
+        return 2.0
+
+
+def test_subclass_that_is_no_protocol_keeps_the_columns_of_its_protocol():
+    DataFrame[ScoresWithHelpers](ScoresWithHelpers.example())
+    with pytest.raises(ValidationError, match="Column 'score': missing"):
+        DataFrame[ScoresWithHelpers](pd.DataFrame({"user_id": [1]}))
+    assert list(DataFrame[ScoresWithHelpers].make_empty().columns) == ["user_id", "score"]
+
+
+class ScoresOverridingTheProperty(ScoreColumns):
+    @property
+    def score(self) -> float:
+        return 1.0
+
+
+def test_subclass_that_is_no_protocol_keeps_a_property_column_it_overrides():
+    # DataFrame[ScoresOverridingTheProperty] passes where DataFrame[ScoreColumns] is expected
+    with pytest.raises(ValidationError, match="Column 'score': missing"):
+        DataFrame[ScoresOverridingTheProperty](pd.DataFrame({"user_id": [1]}))
 
 
 class MethodBase(Protocol):

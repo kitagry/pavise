@@ -14,7 +14,7 @@ import sys
 import types
 import typing
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import (
     Annotated,
@@ -219,28 +219,31 @@ def _protocol_columns(schema: type) -> dict[str, tuple[Any, bool]]:
         for name, hint in get_type_hints(schema, include_extras=True).items()
         if not _is_class_variable(hint)
     }
-    # A property is a member of the Protocol for type checkers too, a read-only one. In a
-    # class that is no Protocol, type checkers do not compare members structurally.
+    declarations = _nearest_declarations(schema.__mro__)
     if is_protocol(schema):
-        declarations = _nearest_declarations(schema)
         _reject_members_that_are_no_columns(schema, declarations)
-        for name, declaration in declarations.items():
-            if isinstance(declaration, property):
-                hints[name] = _property_column_type(name, declaration, schema)
+    # A property of a Protocol is a member for type checkers too, a read-only one; so is one a
+    # class that is no Protocol inherits from a Protocol, even where that class overrides it.
+    # A property such a class declares itself is computed, as type checkers do not compare its
+    # members structurally.
+    protocol_declarations = _nearest_declarations(c for c in schema.__mro__ if is_protocol(c))
+    for name, declaration in protocol_declarations.items():
+        if isinstance(declaration, property) and declarations[name] is not _ANNOTATION:
+            hints[name] = _property_column_type(name, declaration, schema)
     return {name: _column(name, hint) for name, hint in hints.items()}
 
 
 _ANNOTATION = object()
 
 
-def _nearest_declarations(schema: type) -> dict[str, Any]:
-    """Each name declared on ``schema`` or its bases, mapped to the declaration that wins.
+def _nearest_declarations(classes: Iterable[type]) -> dict[str, Any]:
+    """Each name declared on ``classes``, an MRO, mapped to the declaration that wins.
 
     A subclass's declaration wins over a base's, as for type checkers. It is the value set in
     the class body, or ``_ANNOTATION`` for an annotation, whose value is only its default.
     """
     declarations: dict[str, Any] = {}
-    for cls in reversed(schema.__mro__):
+    for cls in reversed(list(classes)):
         annotated = set(own_annotation_names(cls))
         declarations.update(dict.fromkeys(annotated, _ANNOTATION))
         declarations.update(
@@ -264,12 +267,23 @@ def _reject_members_that_are_no_columns(schema: type, declarations: Mapping[str,
         declaration = declarations.get(name, _ANNOTATION)
         if declaration is _ANNOTATION or isinstance(declaration, property):
             continue
+        kind = _member_kind(declaration)
+        if kind == _UNANNOTATED:
+            hint = "and constants with ClassVar"
+        else:
+            hint = (
+                "and put helpers outside the schema: in a module-level function, or in a "
+                "subclass that is not a Protocol"
+            )
         # The name is in the message too, as a struct field's error is reported at the column
         raise ValidationError(
-            f"member {name!r} is {_member_kind(declaration)}, which cannot be a column; "
-            "declare columns with an annotation or a property",
+            f"member {name!r} is {kind}, which cannot be a column; "
+            f"declare columns with an annotation or a property, {hint}",
             column_name=name,
         )
+
+
+_UNANNOTATED = "an attribute without an annotation"
 
 
 def _member_kind(declaration: Any) -> str:
@@ -277,7 +291,9 @@ def _member_kind(declaration: Any) -> str:
         return "a method"
     if isinstance(declaration, (classmethod, staticmethod, functools.cached_property)):
         return f"a {type(declaration).__name__}"
-    return "an attribute without an annotation"
+    if isinstance(declaration, type):
+        return "a class"
+    return _UNANNOTATED
 
 
 def own_properties(cls: type) -> dict[str, property]:
