@@ -4,9 +4,10 @@ import asyncio
 import copy
 import importlib.util
 import inspect
+import re
 import time
 from collections.abc import Awaitable, Callable
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal, Protocol
 
 import pytest
@@ -500,6 +501,62 @@ def test_unsupported_type_is_rejected_on_creation_before_the_validators_as_dataf
         DataFrame[Schema](lf.collect())
     with pytest.raises(ValidationError, match="^Column 'a': unsupported type: <class 'complex'>$"):
         LazyFrame[Schema](lf)
+
+
+UNION_COLUMNS = {
+    "Int64": pl.Series([1]),
+    "Int8": pl.Series([1], dtype=pl.Int8),
+    "Float64": pl.Series([1.5]),
+    "Float32": pl.Series([1.5], dtype=pl.Float32),
+    "String": pl.Series(["x"]),
+    "Categorical": pl.Series(["x"], dtype=pl.Categorical),
+    "Boolean": pl.Series([True]),
+    "Date": pl.Series([date(2026, 1, 1)]),
+    "Datetime": pl.Series([datetime(2026, 1, 1)]),
+    "Duration": pl.Series([timedelta(days=1)]),
+    "Null": pl.Series([], dtype=pl.Null),
+    "UInt8": pl.Series([1], dtype=pl.UInt8),
+    "Enum": pl.Series(["x"], dtype=pl.Enum(["x"])),
+    "empty Float64": pl.Series([], dtype=pl.Float64),
+    "empty Date": pl.Series([], dtype=pl.Date),
+}
+UNIONS = [int | str, float | str, int | float, bool | str, date | str, datetime | int]
+
+
+@pytest.mark.parametrize("dtype", UNION_COLUMNS)
+@pytest.mark.parametrize("annotation", UNIONS, ids=str)
+def test_union_column_dtype_is_checked_on_creation_as_dataframe_checks_it(
+    annotation: Any, dtype: str, request: pytest.FixtureRequest
+):
+    """A dtype DataFrame rejects is rejected when the LazyFrame is created, not on collect()"""
+    if annotation == date | str and dtype == "Datetime":
+        # DataFrame wrongly passes datetimes for a date member, which a date column rejects
+        request.applymarker(pytest.mark.xfail(reason="#262", strict=True))
+
+    class Schema(Protocol):
+        a: annotation  # pyright: ignore[reportInvalidTypeForm]
+
+    df = pl.DataFrame({"a": UNION_COLUMNS[dtype]})
+    try:
+        DataFrame[Schema](df)
+    except ValidationError as error:
+        # Without the sample values, which only collect() reads
+        first_line = str(error).partition("\n")[0]
+        with pytest.raises(ValidationError, match=f"^{re.escape(first_line)}$"):
+            LazyFrame[Schema](df.lazy())
+    else:
+        LazyFrame[Schema](df.lazy())
+
+
+def test_union_column_of_several_types_passes_in_object_and_is_checked_on_collect():
+    lf = LazyFrame[IntOrStr](pl.LazyFrame({"a": pl.Series(["x", 1.5], dtype=pl.Object)}))
+
+    with pytest.raises(ValidationError, match="expected int \\| str"):
+        lf.collect()
+
+
+class IntOrStr(Protocol):
+    a: int | str
 
 
 class ReadOnlyScore(Protocol):
