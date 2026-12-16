@@ -1,7 +1,8 @@
 """Tests for optional columns that hold only nulls (polars)."""
 
 from datetime import datetime
-from typing import Annotated, Literal, Protocol
+from enum import Enum
+from typing import Annotated, Literal, Optional, Protocol
 
 import polars as pl
 import pytest
@@ -98,3 +99,161 @@ def test_coerce_rebuilds_an_all_null_optional_list_column():
 
     assert coerced.schema["tags"] == pl.List(pl.String)
     assert coerced["tags"].null_count() == 2
+
+
+class LiteralsAndUnions(Protocol):
+    word: Literal["x", "y"] | None
+    number: Literal[1, 2] | None
+    either: int | str | None
+
+
+LITERAL_UNION_COLUMNS = ("word", "number", "either")
+
+
+def _null_columns() -> pl.DataFrame:
+    return pl.DataFrame({c: pl.Series([None, None], dtype=pl.Null) for c in LITERAL_UNION_COLUMNS})
+
+
+@pytest.mark.parametrize(
+    ("column", "dtype"),
+    [
+        ("word", pl.String),
+        ("number", pl.Int64),
+        ("either", pl.Int64),
+        ("either", pl.String),
+        ("either", pl.Object),
+    ],
+)
+def test_all_null_column_in_a_dtype_of_a_literal_or_union_type_passes(
+    column: str, dtype: type[pl.DataType]
+):
+    df = _null_columns().with_columns(pl.Series(column, [None, None], dtype=dtype))
+
+    assert DataFrame[LiteralsAndUnions](df).height == 2
+
+
+@pytest.mark.parametrize(
+    ("column", "dtype", "message"),
+    [
+        ("word", pl.Float64, "expected str, got Float64"),
+        ("number", pl.String, "expected int, got String"),
+        ("either", pl.Float64, "expected int | str, got Float64"),
+        ("either", pl.Datetime, "expected int | str, got Datetime"),
+    ],
+)
+def test_all_null_column_of_another_type_fails_a_literal_or_union(
+    column: str, dtype: type[pl.DataType], message: str
+):
+    df = _null_columns().with_columns(pl.Series(column, [None, None], dtype=dtype))
+
+    with pytest.raises(ValidationError, match=f"^Column '{column}': {message}"):
+        DataFrame[LiteralsAndUnions](df)
+
+
+def test_coerce_rebuilds_all_null_literal_and_union_columns():
+    df = pl.DataFrame(
+        {
+            "word": pl.Series([None, None], dtype=pl.Float64),
+            "number": pl.Series([None, None], dtype=pl.String),
+            "either": pl.Series([None, None], dtype=pl.Datetime),
+        }
+    )
+
+    coerced = DataFrame[LiteralsAndUnions].coerce(df)
+
+    assert coerced.schema == pl.Schema({"word": pl.String, "number": pl.Int64, "either": pl.Null})
+
+
+class Flag(Enum):
+    ON = "on"
+
+
+class OtherLiterals(Protocol):
+    word: Literal["x", "y"] | None
+    raw: Literal[b"x"] | None
+    flag: Literal[Flag.ON] | None
+
+
+@pytest.mark.parametrize("rows", [2, 0])
+@pytest.mark.parametrize(
+    ("column", "dtype"),
+    [
+        ("word", pl.Categorical()),
+        ("word", pl.Enum(["x", "y"])),
+        ("raw", pl.Binary()),
+        ("flag", pl.Object()),
+    ],
+)
+def test_all_null_column_in_a_dtype_a_literal_holds_its_values_in_passes(
+    column: str, dtype: pl.DataType, rows: int
+):
+    """Categorical and Enum hold strings, and pavise has no dtype check for bytes or Enum
+    members, whose values the Literal check accepts in these dtypes"""
+    df = pl.DataFrame({c: pl.Series([None] * rows, dtype=pl.Null) for c in ("word", "raw", "flag")})
+    df = df.with_columns(pl.Series(column, [None] * rows, dtype=dtype))
+
+    assert DataFrame[OtherLiterals](df).height == rows
+
+
+def test_make_empty_of_a_literal_of_other_types_passes():
+    DataFrame[OtherLiterals](DataFrame[OtherLiterals].make_empty())
+
+
+class MixedLiteral(Protocol):
+    a: Literal["x", 1] | None
+
+
+def test_coerce_leaves_an_all_null_literal_column_that_validation_accepts():
+    df = pl.DataFrame({"a": pl.Series([None], dtype=pl.Int64)})
+
+    coerced = DataFrame[MixedLiteral].coerce(df)
+
+    assert coerced.schema == df.schema
+
+
+class DtypeAnnotated(Protocol):
+    day: pl.Date | None
+    # Optional[...], since an instance has no | operator
+    at: Optional[pl.Datetime("us", "UTC")]  # type: ignore[valid-type]  # noqa: UP045
+    span: pl.Duration | None
+    tag: pl.Categorical | None
+    small: pl.Int8 | None
+
+
+@pytest.mark.parametrize("dtype", [pl.String, pl.Float64, pl.Null])
+def test_coerce_rebuilds_an_all_null_column_declared_with_a_dtype(dtype: type[pl.DataType]):
+    df = pl.DataFrame(
+        {c: pl.Series([None, None], dtype=dtype) for c in ("day", "at", "span", "tag", "small")}
+    )
+
+    coerced = DataFrame[DtypeAnnotated].coerce(df)
+
+    assert coerced.schema["day"] == pl.Date
+    assert coerced.schema["at"] == pl.Datetime("us", "UTC")
+    assert coerced.schema["span"] == pl.Duration
+    assert coerced.schema["tag"] == pl.Categorical
+    assert coerced.schema["small"] == pl.Int8
+
+
+class DtypeClassNeedingArguments(Protocol):
+    tag: pl.Enum | None
+    items: pl.List | None
+
+
+@pytest.mark.parametrize("dtype", [pl.String, pl.Null])
+def test_coerce_leaves_an_all_null_column_of_a_dtype_class_it_cannot_build(
+    dtype: type[pl.DataType],
+):
+    """pl.Enum and pl.List need arguments (categories, an inner dtype) to make a dtype"""
+    df = pl.DataFrame({c: pl.Series([None, None], dtype=dtype) for c in ("tag", "items")})
+
+    with pytest.raises(ValidationError, match="^Column 'tag': expected Enum"):
+        DataFrame[DtypeClassNeedingArguments].coerce(df)
+
+
+def test_coerce_passes_a_column_of_a_dtype_class_that_needs_arguments():
+    df = pl.DataFrame({"tag": pl.Series(["x"], dtype=pl.Enum(["x"])), "items": [[1]]})
+
+    coerced = DataFrame[DtypeClassNeedingArguments].coerce(df)
+
+    assert_frame_equal(coerced, df)

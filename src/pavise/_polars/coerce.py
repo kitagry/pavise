@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 
 import polars as pl
 
@@ -12,6 +12,7 @@ from pavise._annotations import (
     SchemaColumn,
     dataframe_columns,
     literal_base_type,
+    literal_types,
     nested_column_field,
 )
 from pavise._errors import ErrorCollector
@@ -22,7 +23,7 @@ from pavise._polars.dtypes import (
     is_dtype_annotation,
 )
 from pavise._polars.nested import nested_dtype
-from pavise._polars.validation import all_null_series, is_all_null
+from pavise._polars.validation import all_null_fits, all_null_series, is_all_null
 from pavise._polars.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
 
@@ -62,14 +63,37 @@ def coerce_dataframe(df: pl.DataFrame, schema: type, errors: ErrorCollector) -> 
 def _all_null_dtype(series: pl.Series, column: SchemaColumn) -> pl.DataType | None:
     """The declared dtype for a column of only nulls of another type, which has no values to
     lose, or None to leave the column to the other conversions."""
-    base_type = literal_base_type(column.base_type)
-    if isinstance(base_type, tuple) or base_type not in TYPE_TO_DTYPE:
+    if not is_all_null(series):
         return None
-    if TYPE_CHECKERS[base_type].dtype(series.dtype) or not is_all_null(series):
+    # A Literal column validation accepts as it is (an Enum, or Int64 for Literal["a", 1]) is
+    # left in its dtype rather than rebuilt in the type of the first value
+    if get_origin(column.base_type) is Literal and all_null_fits(
+        series, literal_types(get_args(column.base_type))
+    ):
+        return None
+    base_type = literal_base_type(column.base_type)
+    if is_dtype_annotation(base_type):
+        return None if series.dtype == base_type else _annotated_dtype(base_type)
+    if isinstance(base_type, tuple):
+        # No member's dtype can be chosen for the nulls, so they get the dtype polars gives a
+        # column without values
+        return None if all_null_fits(series, base_type) else pl.Null()
+    if base_type not in TYPE_TO_DTYPE or TYPE_CHECKERS[base_type].dtype(series.dtype):
         return None
     # Rebuilt even for a required column: validation checks the dtype before the nulls, so
     # only in the declared dtype does it report the nulls that make the column invalid
     return TYPE_TO_DTYPE[base_type]
+
+
+def _annotated_dtype(base_type: Any) -> pl.DataType | None:
+    """The dtype a polars dtype annotation declares, or None for a class that needs arguments
+    to make one (pl.Enum, pl.List, pl.Struct, pl.Array), which only validation can judge."""
+    if not isinstance(base_type, type):
+        return base_type
+    try:
+        return base_type()
+    except TypeError:
+        return None
 
 
 def _convert(series: pl.Series, dtype: pl.DataType, type_name: str) -> pl.Series:
@@ -134,8 +158,10 @@ def _target_dtype(dtype: pl.DataType, column: SchemaColumn) -> tuple[pl.DataType
     base_type = literal_base_type(column.base_type)
 
     if is_dtype_annotation(base_type):
-        target = base_type() if isinstance(base_type, type) else base_type
-        if dtype == base_type or not (dtype == pl.Null or _convertible(dtype, target)):
+        if dtype == base_type:
+            return None
+        target = _annotated_dtype(base_type)
+        if target is None or not (dtype == pl.Null or _convertible(dtype, target)):
             return None
         return target, dtype_name(base_type)
 

@@ -544,6 +544,11 @@ def literal_base_type(t: Any) -> Any:
     return type(values[0]) if values else Any
 
 
+def literal_types(allowed_values: tuple[Any, ...]) -> tuple[type, ...]:
+    """The types of a Literal's values, in order, without None."""
+    return tuple(dict.fromkeys(type(v) for v in allowed_values if v is not None))
+
+
 def nested_path(column_name: str, path: str) -> str | None:
     """The path to report, or None when the column itself failed."""
     return path if path != column_name else None
