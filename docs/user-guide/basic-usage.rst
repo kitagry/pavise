@@ -128,9 +128,12 @@ When the schemas come from different places, either use the same schema on both 
 
 Runtime validation is as strict: an ``int`` column rejects bools and a ``float`` column
 rejects integers, also as members of a union (``int | str`` rejects ``True``, ``float | str``
-rejects ``1``). ``DataFrame[Schema].coerce`` converts an integer column to a ``float``
-column, but leaves union columns as they are; convert those yourself, such as with
-``df.astype({"v": float})``.
+rejects ``1``). With polars, a ``date`` column rejects datetimes, also in a union
+(``date | str`` rejects ``datetime(2024, 1, 1)``); pandas has no date dtype of its own, so
+a pandas ``date`` column also takes ``datetime64`` columns and datetimes.
+``DataFrame[Schema].coerce`` converts an integer column to a ``float`` column and a column of
+naive datetimes at midnight to a ``date`` column, but leaves union columns as they are; convert
+those yourself, such as with ``df.astype({"v": float})``.
 
 .. _read-only-columns:
 
