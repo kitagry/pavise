@@ -132,28 +132,67 @@ def test_coerce_rejects_ints_that_float_cannot_hold_exactly() -> None:
 
 
 @pytest.mark.parametrize(
-    ("values", "dtype_name"),
+    "values",
     [
-        (pd.Series([2**53 + 1, None], dtype=object), "object"),
-        (pd.Series(pd.Categorical([2**53 + 1, None], categories=[2**53 + 1])), "category"),
+        pytest.param(pd.Series([2**53 + 1, None, 1], dtype=object), id="object"),
+        pytest.param(pd.Series([2**53 + 1, pd.NA, 1], dtype=object), id="object-na"),
+        pytest.param(
+            pd.Series(pd.Categorical([2**53 + 1, None, 1], categories=[2**53 + 1, 1])),
+            id="category",
+        ),
     ],
 )
-def test_coerce_rejects_ints_with_nulls_that_float_would_round(
-    values: pd.Series, dtype_name: str
-) -> None:
-    # infer_objects gives ints with nulls float64, which cannot hold 2**53 + 1
-    with pytest.raises(ValidationError, match=f"cannot coerce {dtype_name} to int without losing"):
-        DataFrame[OptionalInts].coerce(pd.DataFrame({"a": values}))
+def test_coerce_keeps_ints_with_nulls_that_float_would_round(values: pd.Series) -> None:
+    """Int64 holds them, so they are not read through float64"""
+    coerced = DataFrame[OptionalInts].coerce(pd.DataFrame({"a": values}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced),
+        pd.DataFrame({"a": pd.array([2**53 + 1, None, 1], dtype="Int64")}),
+    )
 
 
-def test_coerce_rejects_int_objects_that_float_would_round_for_an_annotated_dtype() -> None:
+def test_coerce_keeps_int_objects_that_float_would_round_for_an_annotated_dtype() -> None:
     class MaskedInts(Protocol):
         a: pd.Int64Dtype()  # type: ignore[valid-type]
 
     values = pd.Series([2**53 + 1, None], dtype=object)
 
-    with pytest.raises(ValidationError, match="cannot coerce object to Int64 without losing"):
-        DataFrame[MaskedInts].coerce(pd.DataFrame({"a": values}))
+    coerced = DataFrame[MaskedInts].coerce(pd.DataFrame({"a": values}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([2**53 + 1, None], dtype="Int64")})
+    )
+
+
+def test_coerce_keeps_int_objects_with_nulls_beyond_int64_for_an_unsigned_dtype() -> None:
+    class MaskedUInts(Protocol):
+        a: pd.UInt64Dtype()  # type: ignore[valid-type]
+
+    values = pd.Series([2**64 - 1, None], dtype=object)
+
+    coerced = DataFrame[MaskedUInts].coerce(pd.DataFrame({"a": values}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array([2**64 - 1, None], dtype="UInt64")})
+    )
+
+
+def test_coerce_rejects_int_objects_with_nulls_that_float_cannot_hold() -> None:
+    class OptionalFloats(Protocol):
+        a: float | None
+
+    values = pd.Series([2**53 + 1, None], dtype=object)
+
+    with pytest.raises(ValidationError, match="cannot coerce object to float without losing"):
+        DataFrame[OptionalFloats].coerce(pd.DataFrame({"a": values}))
+
+
+def test_coerce_rejects_int_objects_with_nulls_beyond_int64() -> None:
+    values = pd.Series([2**63, None], dtype=object)
+
+    with pytest.raises(ValidationError, match="cannot coerce object to int without losing"):
+        DataFrame[OptionalInts].coerce(pd.DataFrame({"a": values}))
 
 
 def test_coerce_rejects_negative_values_for_an_unsigned_dtype() -> None:
