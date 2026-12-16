@@ -503,13 +503,13 @@ With polars, use ``fill_null``:
    active = PolarsDataFrame[ActiveSchema].coerce(
        raw.with_columns(pl.col("is_active").fill_null(False), pl.col("score").fill_null(0))
    )
-   print(active.schema)
+   print(dict(active.schema))
 
 .. example-output
 
 .. code-block:: text
 
-   Schema({'is_active': Boolean, 'score': Int64})
+   {'is_active': Boolean, 'score': Int64}
 
 Creating Empty DataFrames
 --------------------------
