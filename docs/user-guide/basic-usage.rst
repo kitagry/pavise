@@ -237,6 +237,14 @@ Use ``Optional[T]`` for nullable columns:
 Note: In pandas, nullable integers are stored as ``float64`` when they contain nulls.
 In polars, all types are nullable by default.
 
+A column holding only nulls (or no rows) passes an ``Optional[T]`` column of a Python type
+whatever its dtype, since it has no value of another type. A column annotated with a dtype
+(such as ``pd.StringDtype`` or ``pl.Int32``) still needs that dtype. pandas gives such a column ``object`` or
+``float64``, polars gives it ``Null``, and database readers may give it a dtype of their own
+(such as ``Float64`` for a text column). ``coerce`` converts it to the declared type. A
+``LazyFrame`` is checked by its dtypes alone when it is created, so such a column fails there
+until it is collected and coerced.
+
 Optional Columns
 ~~~~~~~~~~~~~~~~
 
@@ -462,6 +470,8 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
 * ``Optional[...]`` columns keep their nulls. With pandas, ``Optional[int]`` becomes
   ``Int64`` and ``Optional[bool]`` becomes ``boolean``. A non-optional column holding nulls
   is not converted, so validation reports the nulls.
+* A column holding only nulls (or no rows) has no values to lose, so it is converted to the
+  declared type whatever its dtype.
 * Columns that already have the schema's type, union and nested columns, and the index are
   left as they are. The given DataFrame is not modified.
 * ``coerce`` takes ``strict=`` like the constructor.

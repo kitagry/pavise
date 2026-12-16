@@ -16,6 +16,7 @@ from pavise._polars.dtypes import (
     dtype_name,
     is_dtype_annotation,
 )
+from pavise._polars.validation import all_null_series, is_all_null
 from pavise._polars.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
 
@@ -33,11 +34,30 @@ def coerce_dataframe(df: pl.DataFrame, schema: type, errors: ErrorCollector) -> 
     for col_name, column in dataframe_columns(schema).items():
         if column.nested or col_name not in df_schema:
             continue
-        target = _target_dtype(df_schema[col_name], column)
+        series = df.get_column(col_name)
+        null_dtype = _all_null_dtype(series, column)
+        if null_dtype is not None:
+            converted.append(all_null_series(col_name, series.len(), null_dtype))
+            continue
+        target = _target_dtype(series.dtype, column)
         if target is not None:
             with errors.check(col_name):
-                converted.append(_convert(df.get_column(col_name), *target))
+                converted.append(_convert(series, *target))
     return df.with_columns(converted) if converted else df
+
+
+def _all_null_dtype(series: pl.Series, column: SchemaColumn) -> pl.DataType | None:
+    """The declared dtype for a column of only nulls of another type, which has no values to
+    lose, or None to leave the column to the other conversions."""
+    base_type = literal_base_type(column.base_type)
+    if isinstance(base_type, tuple) or base_type not in TYPE_TO_DTYPE:
+        return None
+    if TYPE_CHECKERS[base_type].dtype(series.dtype) or not is_all_null(series):
+        return None
+    # A required column with nulls cannot be made valid; validation reports its nulls
+    if not column.nullable and series.len() > 0:
+        return None
+    return TYPE_TO_DTYPE[base_type]
 
 
 def _convert(series: pl.Series, dtype: pl.DataType, type_name: str) -> pl.Series:

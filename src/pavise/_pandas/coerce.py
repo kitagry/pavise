@@ -14,7 +14,8 @@ from pavise._pandas.validation import (
     NULLABLE_TYPE_TO_DTYPE,
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,
-    _is_untyped_all_null,
+    all_null_like,
+    is_all_null,
 )
 from pavise._pandas.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
@@ -69,10 +70,10 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
     if not column.nullable and series.isna().any():
         # Converting cannot make it valid; validation tells that it holds nulls.
         return None
-    if _is_untyped_all_null(series):
-        # No values to lose: the column is empty or all null, so pandas gave it a fallback dtype
-        return series.astype(
-            (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
+    if is_all_null(series):
+        # No values to lose: the column is empty or all null, whatever dtype it was given
+        return all_null_like(
+            series, (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
         )
 
     inferred = _inferred(series)
