@@ -12,7 +12,7 @@ except ImportError:
 from polars.lazyframe.in_process import InProcessQuery as PolarsInProcessQuery
 
 from pavise._annotations import dataframe_columns, parse_annotation
-from pavise._errors import ErrorCollector
+from pavise._errors import ErrorCollector, hiding_values
 from pavise._polars.coerce import coerce_dataframe
 from pavise._polars.dtypes import dtype_for_type
 from pavise._polars.nested import nested_dtype
@@ -100,7 +100,8 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         """
         pl.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
-            validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
+            with hiding_values(self._schema):
+                validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
@@ -126,11 +127,12 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         """
         if cls._schema is not None:
             errors = ErrorCollector(fail_fast)
-            data = coerce_dataframe(data, cls._schema, errors)
-            if errors.errors:
-                # Raises with the errors of the other columns too, leaving out the columns
-                # that failed to convert, which would only fail the type check again
-                validate_dataframe(data, cls._schema, strict, errors)
+            with hiding_values(cls._schema):
+                data = coerce_dataframe(data, cls._schema, errors)
+                if errors.errors:
+                    # Raises with the errors of the other columns too, leaving out the columns
+                    # that failed to convert, which would only fail the type check again
+                    validate_dataframe(data, cls._schema, strict, errors)
         return cls(data, strict=strict, fail_fast=fail_fast)
 
     @classmethod
@@ -287,7 +289,8 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
         self._ldf = data._ldf
         self._fail_fast = fail_fast
         if self._schema is not None:
-            validate_lazyframe_schema(self, self._schema, strict, ErrorCollector(fail_fast))
+            with hiding_values(self._schema):
+                validate_lazyframe_schema(self, self._schema, strict, ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a LazyFrame[Schema] instance as LazyFrame and the schema."""

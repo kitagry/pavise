@@ -464,6 +464,71 @@ To turn it into a DataFrame:
    except ValidationError as e:
        report = pd.DataFrame([asdict(case) for case in e.failure_cases])
 
+Hiding Sensitive Values
+-----------------------
+
+Errors are often sent on to logs, chat notifications or error trackers. To keep the values
+of a column, such as e-mail addresses, out of them, mark the column with ``Sensitive()``:
+
+.. code-block:: python
+
+   from pavise.types import Sensitive
+   from pavise.validators import Regex
+
+   class Contact(Protocol):
+       email: Annotated[str, Regex(r".+@.+"), Sensitive()]
+       age: Annotated[int, Ge(0)]
+
+   df = pd.DataFrame({"email": ["alice@example.com", "bob-at-example.com"], "age": [1, -1]})
+
+   try:
+       DataFrame[Contact](df, fail_fast=False)
+   except ValidationError as e:
+       for error in e.exceptions:
+           print(error)
+       for case in e.failure_cases:
+           print(case)
+
+Output:
+
+.. example-output
+
+.. code-block:: text
+
+   Column 'email': contains values that don't match the pattern
+
+   Sample invalid values (showing first 1 of 1):
+     Row 1: <hidden>
+   Column 'age': values must be >= 0
+
+   Sample invalid values (showing first 1 of 1):
+     Row 1: -1
+   FailureCase(column='email', path=None, check="Regex(pattern='.+@.+')", row=1, value=<hidden>)
+   FailureCase(column='age', path=None, check='Ge(value=0)', row=1, value=-1)
+
+The column is validated as usual; only what errors show changes:
+
+* Messages show the column's values as ``<hidden>``, and ``invalid_samples`` and
+  ``failure_cases`` give ``pavise.exceptions.HIDDEN`` for them (not ``None``, which is a
+  null value).
+* The rows of a ``@dataframe_check`` and the keys of a unique check hide the value of the
+  column and keep the others, e.g. ``{'email': <hidden>, 'age': 120}``.
+* On the index of a pandas DataFrame (``__index__: Annotated[str, "user_id", Sensitive()]``),
+  it hides the index's values and the row labels of every error, which would otherwise
+  show them. Row numbers of polars are never hidden.
+* The marker is part of the schema, so it applies to every way of validating:
+  ``DataFrame[S](df)``, ``coerce``, ``LazyFrame`` and its ``collect`` methods, and
+  ``fail_fast=False``.
+* It can be put on a column, including a List or Struct column as a whole, but not on a
+  field inside one.
+
+Column names and checks, such as ``Ge(value=0)`` or the pattern of ``Regex``, are written
+in the schema and are still shown. So is the message of a ``Custom`` validator, which may
+not quote the values it checks. An exception that a ``Custom`` validator or a DataFrame
+check raises itself, rather than returning False, is not a ``ValidationError`` and is
+passed on as it is. ``Sensitive()`` controls what errors show, not what they refer to:
+like any exception, an error keeps its traceback, whose frames refer to the DataFrame.
+
 Performance Notes
 -----------------
 

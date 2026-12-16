@@ -2,8 +2,10 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
-from pavise.exceptions import ValidationError, ValidationErrorGroup
+from pavise._annotations import dataframe_columns
+from pavise.exceptions import HIDDEN, ValidationError, ValidationErrorGroup, _as_is
 
 
 class ErrorCollector:
@@ -59,3 +61,56 @@ def strict_error(extra_cols: set[str]) -> ValidationError:
         check="strict",
         failures=lambda: [(None, column) for column in sorted(extra_cols)],
     )
+
+
+@contextmanager
+def hiding_values(schema: type | None, index: str | None = None) -> Iterator[None]:
+    """
+    Hide the values of the schema's Sensitive columns from the ValidationError raised.
+
+    ``index`` is the name the schema gives the index whose labels are the rows of errors,
+    if the backend has one, so that the row labels are hidden when the index is Sensitive.
+    """
+    try:
+        yield
+    except ValidationError as error:
+        if schema is not None:
+            _hide_values(error, schema, index)
+        raise
+
+
+def _hide_values(error: ValidationError, schema: type, index: str | None) -> None:
+    try:
+        columns = dataframe_columns(schema)
+    except ValidationError:
+        # The schema cannot be read, so the error is about the schema and holds no values
+        return
+    sensitive = frozenset(name for name, column in columns.items() if column.sensitive)
+    if not sensitive:
+        return
+    hide_rows = index is not None and index in sensitive
+
+    def hide_keys(value: Any) -> Any:
+        # The rows of DataFrame checks and keys of unique checks, by column
+        if isinstance(value, dict):
+            return {k: HIDDEN if k in sensitive else v for k, v in value.items()}
+        return value
+
+    def hide_row(row: Any) -> Any:
+        return row if row is None else HIDDEN
+
+    errors = error.exceptions if isinstance(error, ValidationErrorGroup) else (error,)
+    for each in errors:
+        if each.column_name in sensitive:
+            value = _hidden
+        elif each.column_name is None:
+            value = hide_keys
+        elif not hide_rows:
+            continue
+        else:
+            value = _as_is
+        each._hide(value, hide_row if hide_rows else _as_is)
+
+
+def _hidden(value: Any) -> Any:
+    return HIDDEN

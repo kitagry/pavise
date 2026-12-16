@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Generic, TypeVar
 
-__all__ = ["NotRequiredColumn"]
+__all__ = ["NotRequiredColumn", "Sensitive"]
 
 T = TypeVar("T")
 
@@ -47,3 +48,24 @@ class NotRequiredColumn(Generic[T]):
             _inner_type = item
 
         return _NotRequiredColumn
+
+
+@dataclass(frozen=True)
+class Sensitive:
+    """
+    Marker for a column whose values must not appear in errors, such as personal data.
+
+    Validation errors of the column show its values as ``<hidden>`` in their messages and
+    give ``pavise.exceptions.HIDDEN`` for them in ``invalid_samples`` and ``failure_cases``.
+    Rows of DataFrame checks and keys of unique checks hide the column's value and keep the
+    others. On the pandas index, it hides the index's values and the row labels of every
+    error. The column is validated as usual.
+
+    Example:
+        >>> from typing import Annotated, Protocol
+        >>> from pavise.types import Sensitive
+        >>> from pavise.validators import Regex
+        >>>
+        >>> class UserSchema(Protocol):
+        ...     email: Annotated[str, Regex(r".+@.+"), Sensitive()]
+    """

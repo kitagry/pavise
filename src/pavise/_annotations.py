@@ -31,8 +31,8 @@ from typing import (
 import typing_extensions
 from typing_extensions import is_protocol, is_typeddict
 
-from pavise.exceptions import Failures, ValidationError
-from pavise.types import NotRequiredColumn
+from pavise.exceptions import HIDDEN, Failures, Shown, ValidationError, _as_is
+from pavise.types import NotRequiredColumn, Sensitive
 from pavise.validators import Custom, MaxLen, MinLen, Unique
 
 
@@ -419,7 +419,9 @@ def parse_annotation(annotation: Any, column_name: str, owner: type | None = Non
 
     ``owner`` is the schema the annotation is written in, used to resolve forward references.
     """
-    return _parse(annotation, column_name, owner, allow_not_required=True, seen=frozenset())
+    return _parse(
+        annotation, column_name, owner, allow_not_required=True, top_level=True, seen=frozenset()
+    )
 
 
 def parse_nested_column(annotation: Any, column_name: str, owner: type) -> Field:
@@ -439,6 +441,8 @@ class SchemaColumn:
     validators: tuple[Any, ...]
     nullable: bool
     nested: bool
+    # Whether errors must not show the column's values (or, for the index, row labels)
+    sensitive: bool = False
 
 
 # Reading a schema's annotations costs more than checking a small DataFrame, so it is done
@@ -475,6 +479,7 @@ def _read_dataframe_columns(schema: type) -> Mapping[str, SchemaColumn]:
     columns = {}
     for name, (annotation, missing_ok) in schema_columns(schema).items():
         base_type, validators, nullable, _ = _extract_type_and_validators(annotation)
+        validators, sensitive = split_sensitive(validators)
         columns[name] = SchemaColumn(
             annotation,
             missing_ok,
@@ -482,8 +487,15 @@ def _read_dataframe_columns(schema: type) -> Mapping[str, SchemaColumn]:
             tuple(validators),
             nullable,
             is_nested_type(base_type),
+            sensitive,
         )
     return types.MappingProxyType(columns)
+
+
+def split_sensitive(metadata: list[Any]) -> tuple[list[Any], bool]:
+    """The annotation metadata without Sensitive markers, and whether there was one."""
+    rest = [item for item in metadata if not isinstance(item, Sensitive)]
+    return rest, len(rest) < len(metadata)
 
 
 def nested_column_field(schema: type, column_name: str, column: SchemaColumn) -> Field:
@@ -554,19 +566,29 @@ def nested_violation_error(
     ``failures`` gives the (row, value) pair of every rejected value.
     """
     at_column = path == column_name
-    msg = f"{message}\n\nSample invalid values (showing first {len(samples)} of {total_invalid}):"
-    for row, value, row_value in samples:
-        msg += f"\n  Row {row}: {format_value(value)}"
-        if not at_column:
-            msg += f" (in {row_value!r})"
-    return ValidationError(
-        msg,
+
+    def render(shown_value: Shown, shown_row: Shown) -> str:
+        msg = (
+            f"{message}\n\nSample invalid values (showing first {len(samples)} of {total_invalid}):"
+        )
+        for row, value, row_value in samples:
+            value = shown_value(value)
+            # A hidden value cannot be formatted, such as with its length
+            msg += f"\n  Row {shown_row(row)}: {value if value is HIDDEN else format_value(value)}"
+            if not at_column:
+                msg += f" (in {shown_value(row_value)!r})"
+        return msg
+
+    error = ValidationError(
+        render(_as_is, _as_is),
         column_name=column_name,
         invalid_samples=[(row, value) for row, value, _ in samples],
         path=nested_path(column_name, path),
         check=check,
         failures=failures,
     )
+    error._render = render
+    return error
 
 
 def nested_error(
@@ -597,8 +619,15 @@ def _parse(
     *,
     allow_not_required: bool,
     seen: frozenset[type],
+    top_level: bool = False,
 ) -> Field:
     base_type, validators, nullable, not_required = _extract_type_and_validators(annotation)
+    validators, sensitive = split_sensitive(validators)
+    if sensitive and not top_level:
+        raise ValidationError(
+            "Sensitive() can only be used on a column, not inside list and struct columns",
+            column_name=column_name,
+        )
     if isinstance(base_type, ForwardRef):
         base_type = base_type.__forward_arg__
     if isinstance(base_type, str):
@@ -606,7 +635,12 @@ def _parse(
         # list["Address"] passed directly or a name local to a function
         resolved = _resolve_forward_reference(base_type, column_name, owner)
         field = _parse(
-            resolved, column_name, owner, allow_not_required=allow_not_required, seen=seen
+            resolved,
+            column_name,
+            owner,
+            allow_not_required=allow_not_required,
+            top_level=top_level,
+            seen=seen,
         )
         return Field(
             field.node,
