@@ -35,10 +35,6 @@ class OptionalUnionSchema(Protocol):
     v: int | str | None
 
 
-class FloatOrStrSchema(Protocol):
-    v: float | str
-
-
 class DateOrStrSchema(Protocol):
     v: date | str
 
@@ -106,9 +102,10 @@ class DateOrStrSchema(Protocol):
         pytest.param(
             FloatSchema,
             pl.DataFrame({"v": [1, 2]}),
-            "Column 'v': expected float, got Int64",
-            [],
-            id="float-got-int64-values-pass",
+            "Column 'v': expected float, got Int64\n\n"
+            "Sample invalid values (showing first 2 of 2):\n  Row 0: 1\n  Row 1: 2",
+            [(0, 1), (1, 2)],
+            id="float-got-int64",
         ),
         pytest.param(
             OptionalIntSchema,
@@ -141,7 +138,6 @@ def test_error_reports_exact_samples(
 @pytest.mark.parametrize(
     ("schema", "df"),
     [
-        pytest.param(FloatOrStrSchema, pl.DataFrame({"v": [1, 2]}), id="float-union-int64"),
         pytest.param(
             DateOrStrSchema, pl.DataFrame({"v": [datetime(2024, 1, 1)]}), id="date-union-datetime"
         ),

@@ -132,9 +132,10 @@ class StrIndexSchema(Protocol):
         pytest.param(
             UnionSchema,
             pd.DataFrame({"v": [1, "a", 2.5, True]}),
+            # A bool is no int here, as in an int column
             "Column 'v': expected int | str, got object\n\n"
-            "Sample invalid values (showing first 1 of 1):\n  Row 2: 2.5",
-            [(2, 2.5)],
+            "Sample invalid values (showing first 2 of 2):\n  Row 2: 2.5\n  Row 3: True",
+            [(2, 2.5), (3, True)],
             id="union-object-mixed",
         ),
         pytest.param(
@@ -241,7 +242,7 @@ def test_error_reports_exact_samples(
         ),
         pytest.param(
             OptionalUnionSchema,
-            pd.DataFrame({"v": [1, "a", None, np.nan, True]}),
+            pd.DataFrame({"v": [1, "a", None, np.nan]}),
             id="optional-union-object-with-nulls",
         ),
     ],

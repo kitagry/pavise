@@ -130,7 +130,11 @@ def _invalid_value_mask(
 TYPE_CHECKERS = {
     int: TypeChecker(
         dtype=pd.api.types.is_integer_dtype,
-        value=lambda x: isinstance(x, (int, np.integer)) or pd.isna(x),
+        # bool is a subclass of int, while an int column rejects a bool column (np.bool_ is
+        # no np.integer)
+        value=lambda x: (
+            (isinstance(x, (int, np.integer)) and not isinstance(x, bool)) or pd.isna(x)
+        ),
     ),
     float: TypeChecker(
         dtype=pd.api.types.is_float_dtype,

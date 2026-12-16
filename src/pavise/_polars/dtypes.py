@@ -30,7 +30,8 @@ TYPE_CHECKERS = {
     ),
     float: TypeChecker(
         dtype=lambda dtype: dtype in (pl.Float32, pl.Float64),
-        value=lambda x: isinstance(x, (int, float)) and not isinstance(x, bool),
+        # As a float column rejects an int column, which coerce converts (but not in a union)
+        value=lambda x: isinstance(x, float),
     ),
     str: TypeChecker(
         dtype=lambda dtype: dtype == pl.Utf8,
