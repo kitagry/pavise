@@ -404,6 +404,16 @@ def _check_lazyframe_column_type(
         check_nested_dtype(field, col_dtype, col_name, strict, errors)
         return
 
+    if (
+        column.nullable
+        and col_dtype == pl.Null
+        and base_type in TYPE_CHECKERS
+        and not TYPE_CHECKERS[base_type].dtype(col_dtype)
+    ):
+        # As DataFrame[S] does, which rebuilds such a column in the declared dtype before
+        # applying the validators: polars gives pl.Null to a column without values
+        col_dtype = TYPE_TO_DTYPE[base_type]
+
     # Orderability depends only on the dtype, so reject it here instead of waiting for collect()
     for validator in validators:
         if isinstance(validator, BOUND_VALIDATORS):
@@ -421,6 +431,9 @@ def _check_lazyframe_column_type(
     if get_origin(base_type) is Literal:
         # Check base type of Literal (e.g., str for Literal["a", "b"], int for Literal[1, 2])
         literal_args = get_args(base_type)
+        # pl.Null holds only nulls, which DataFrame[S] passes when the column allows them
+        if col_dtype == pl.Null and (column.nullable or None in literal_args):
+            return
         if literal_args:
             literal_base_type = type(literal_args[0])
             if literal_base_type in TYPE_CHECKERS:
