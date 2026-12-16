@@ -19,7 +19,7 @@ class Optionals(Protocol):
     lit: Literal["a", "b"] | None
 
 
-DTYPES = [pl.Float64, pl.Int64, pl.Boolean, pl.String, pl.Datetime, pl.Null]
+DTYPES = [pl.Float64, pl.Int64, pl.Boolean, pl.String, pl.Datetime, pl.Duration, pl.Null]
 
 
 def _all_null(dtype: type[pl.DataType], rows: int = 2) -> pl.DataFrame:

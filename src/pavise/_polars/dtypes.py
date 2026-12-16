@@ -20,15 +20,6 @@ class TypeChecker:
     value: Callable[[object], bool]  # Check individual values
 
 
-def _is_datetime_dtype(dtype: Any) -> bool:
-    """Check if dtype is a Datetime type (with any time unit)."""
-    if dtype == pl.Datetime:
-        return True
-    if hasattr(dtype, "time_unit"):
-        return True
-    return False
-
-
 TYPE_CHECKERS = {
     int: TypeChecker(
         dtype=lambda dtype: (
@@ -50,7 +41,8 @@ TYPE_CHECKERS = {
         value=lambda x: isinstance(x, bool),
     ),
     datetime: TypeChecker(
-        dtype=_is_datetime_dtype,
+        # Equal to every Datetime, whatever its time unit and time zone
+        dtype=lambda dtype: dtype == pl.Datetime,
         value=lambda x: isinstance(x, datetime),
     ),
     date: TypeChecker(
