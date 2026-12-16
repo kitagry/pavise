@@ -540,8 +540,6 @@ def _check_column_type(
     series = column_values(df, col_name)
 
     if column.nested:
-        if is_optional and is_all_null(series):
-            return
         field = nested_column_field(schema, col_name, column)
         check_nested_dtype(field, series.dtype, col_name, strict, errors)
         check_nested_values(field, series, col_name, errors)
@@ -618,10 +616,10 @@ def _check_column_type(
     checker = TYPE_CHECKERS[base_type]
     col_dtype = series.dtype
     if not checker.dtype(col_dtype):
-        # A column of only nulls has no value of another type, whatever its dtype: polars
-        # builds it as pl.Null without values, and database readers pick a dtype of their own.
-        # Validators reject other dtypes, while nulls of the declared type are skipped by them.
-        if not (is_optional and is_all_null(series)):
+        # polars builds an all-null column as pl.Null since it has no values to infer a dtype
+        # from. Validators reject pl.Null, while nulls of the declared type are skipped by them.
+        # A column of only nulls in a dtype of another type fails, as coerce would rebuild it.
+        if not (is_optional and col_dtype == pl.Null):
             _raise_type_error_with_samples(series, col_name, checker, base_type, col_dtype)
         series = all_null_series(series.name, series.len(), TYPE_TO_DTYPE[base_type])
 

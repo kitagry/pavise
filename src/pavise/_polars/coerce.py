@@ -8,7 +8,12 @@ from typing import Any
 
 import polars as pl
 
-from pavise._annotations import SchemaColumn, dataframe_columns, literal_base_type
+from pavise._annotations import (
+    SchemaColumn,
+    dataframe_columns,
+    literal_base_type,
+    nested_column_field,
+)
 from pavise._errors import ErrorCollector
 from pavise._polars.dtypes import (
     TYPE_CHECKERS,
@@ -16,6 +21,7 @@ from pavise._polars.dtypes import (
     dtype_name,
     is_dtype_annotation,
 )
+from pavise._polars.nested import nested_dtype
 from pavise._polars.validation import all_null_series, is_all_null
 from pavise._polars.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
@@ -32,9 +38,16 @@ def coerce_dataframe(df: pl.DataFrame, schema: type, errors: ErrorCollector) -> 
     df_schema = df.schema
     converted = []
     for col_name, column in dataframe_columns(schema).items():
-        if column.nested or col_name not in df_schema:
+        if col_name not in df_schema:
             continue
         series = df.get_column(col_name)
+        if column.nested:
+            # A List or Struct column of only nulls loses no values in its declared dtype
+            if is_all_null(series):
+                dtype = nested_dtype(nested_column_field(schema, col_name, column))
+                if series.dtype != dtype:
+                    converted.append(all_null_series(col_name, series.len(), dtype))
+            continue
         null_dtype = _all_null_dtype(series, column)
         if null_dtype is not None:
             converted.append(all_null_series(col_name, series.len(), null_dtype))
@@ -54,9 +67,8 @@ def _all_null_dtype(series: pl.Series, column: SchemaColumn) -> pl.DataType | No
         return None
     if TYPE_CHECKERS[base_type].dtype(series.dtype) or not is_all_null(series):
         return None
-    # A required column with nulls cannot be made valid; validation reports its nulls
-    if not column.nullable and series.len() > 0:
-        return None
+    # Rebuilt even for a required column: validation checks the dtype before the nulls, so
+    # only in the declared dtype does it report the nulls that make the column invalid
     return TYPE_TO_DTYPE[base_type]
 
 

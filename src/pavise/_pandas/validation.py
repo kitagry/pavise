@@ -637,14 +637,27 @@ def _null_error(series: pd.Series, col_name: str, label: str | None = None) -> V
 
 
 def is_all_null(series: pd.Series) -> bool:
-    """
-    Whether ``series`` holds only nulls (or nothing), whatever its dtype.
-
-    Such a column has no value of another type. Its dtype often tells nothing either: pandas
-    falls back to object or float64 without values, and database readers pick a dtype of their
-    own for a query that returns only nulls.
-    """
+    """Whether ``series`` holds only nulls (or nothing), whatever its dtype."""
     return bool(series.isna().all())
+
+
+def _is_untyped_all_null(series: pd.Series, base_type: Any) -> bool:
+    """
+    Whether ``series`` holds only nulls in a dtype that tells nothing of its type.
+
+    pandas gives a column without values the object dtype. float64 tells nothing either for
+    a number column, since pandas stores integers with nulls as float64, but for a column of
+    another type (str, datetime, ...) it is a type of its own, which DataFrame[S] would carry
+    on with; such a column has to be coerced.
+    """
+    if series.dtype == np.dtype(object):
+        untyped = True
+    elif series.dtype == np.dtype(np.float64):
+        # A float column passes its type check on float64 already
+        untyped = base_type is int
+    else:
+        untyped = False
+    return untyped and is_all_null(series)
 
 
 def all_null_like(series: pd.Series, dtype: str) -> pd.Series:
@@ -671,7 +684,8 @@ def _check_column_type(
 
     if column.nested:
         field = nested_column_field(schema, col_name, column)
-        if not (is_optional and is_all_null(col_series)):
+        # A List or Struct column has no fallback in float64; coerce rebuilds such a column
+        if not (is_optional and _is_untyped_all_null(col_series, base_type=None)):
             check_nested_column(field, col_series, col_name, strict, errors)
         return
 
@@ -759,9 +773,9 @@ def _check_column_type(
     if not is_optional and col_series.isna().any():
         raise _null_error(col_series, col_name)
     dtype_ok = checker.dtype(col_series)
-    if is_optional and not dtype_ok and is_all_null(col_series):
-        # Validators reject a dtype of another type (Range on object, Regex on Float64), while
-        # nulls of the declared type are skipped by them as in any other Optional column.
+    if is_optional and not dtype_ok and _is_untyped_all_null(col_series, base_type):
+        # Validators reject the dtype without values (Range on object), while nulls of the
+        # declared type are skipped by them as in any other Optional column.
         col_series = all_null_like(col_series, NULLABLE_TYPE_TO_DTYPE[base_type])
     elif not dtype_ok:
         invalid_mask = _invalid_value_mask(col_series, checker.value, null_valid=True)
