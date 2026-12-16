@@ -47,7 +47,7 @@ Python Type       pandas dtype
 ``str``           object (str)
 ``bool``          bool
 ``datetime``      datetime64[ns]
-``date``          datetime64[ns]
+``date``          object (``datetime.date``)
 ``timedelta``     timedelta64[ns]
 ``Optional[T]``   Nullable version of T
 ================  =====================
@@ -55,6 +55,24 @@ Python Type       pandas dtype
 pyarrow-backed temporal columns (``dtype_backend="pyarrow"``) are accepted as well:
 ``date`` accepts ``date32``/``date64`` and ``timestamp`` columns, ``datetime`` accepts
 ``timestamp`` columns, and ``timedelta`` accepts ``duration`` columns.
+
+pandas has no date dtype of its own without pyarrow, so a ``date`` column holds
+``datetime.date`` objects: ``make_empty()`` and the hypothesis strategies give it ``object``
+dtype, and ``coerce`` leaves such a column as it is. The values compare with
+``datetime.date``, which the values of a ``datetime64`` column (``pd.Timestamp``) do not.
+Validation also accepts a ``datetime64`` column for ``date``, as above. A column that needs
+the ``.dt`` accessor should be declared as ``datetime``, which is ``datetime64``:
+
+.. code-block:: python
+
+   from datetime import date, datetime
+
+   class Event(Protocol):
+       day: date           # objects of date
+       starts_at: datetime  # datetime64[ns], with .dt
+
+   events = DataFrame[Event].make_empty()
+   events[events["day"] < date(2024, 1, 1)]  # compares with dates, even when empty
 
 pandas ExtensionDtype
 ---------------------

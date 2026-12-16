@@ -164,7 +164,9 @@ TYPE_TO_DTYPE = {
     str: "object",
     bool: "bool",
     datetime: "datetime64[ns]",
-    date: "datetime64[ns]",
+    # pandas has no date dtype without pyarrow; datetime.date objects compare with dates,
+    # which datetime64 values (pd.Timestamp) do not
+    date: "object",
     timedelta: "timedelta64[ns]",
     Any: "object",
 }
