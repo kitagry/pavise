@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime
-from typing import Annotated, Protocol
+from typing import Annotated, Literal, Protocol
 
 import pandas as pd
 import pandas.testing as pdt
@@ -117,3 +117,113 @@ def test_coerce_rebuilds_an_all_null_optional_list_column(dtype: str):
 
     assert isinstance(coerced["tags"].dtype, pd.ArrowDtype)
     assert bool(coerced["tags"].isna().all())
+
+
+class LiteralsAndUnions(Protocol):
+    word: Literal["x", "y"] | None
+    number: Literal[1, 2] | None
+    either: int | str | None
+    text: str | bool | None
+
+
+LITERAL_UNION_COLUMNS = ("word", "number", "either", "text")
+
+
+@pytest.mark.parametrize(
+    ("column", "dtype"),
+    [
+        ("word", "object"),
+        ("word", "string"),
+        ("number", "object"),
+        ("number", "float64"),
+        ("number", "Int64"),
+        ("either", "object"),
+        ("either", "float64"),
+        ("either", "Int64"),
+        ("either", "string"),
+        ("text", "object"),
+        ("text", "boolean"),
+    ],
+)
+def test_all_null_column_in_a_dtype_of_a_literal_or_union_type_passes(column: str, dtype: str):
+    """The dtype pandas gives a column without values, or one of a declared type"""
+    df = _all_null("object", columns=LITERAL_UNION_COLUMNS)
+    df[column] = pd.array([None, None], dtype=dtype)
+
+    pdt.assert_frame_equal(pd.DataFrame(DataFrame[LiteralsAndUnions](df)), df)
+
+
+@pytest.mark.parametrize(
+    ("column", "dtype", "message"),
+    [
+        ("word", "float64", "expected str, got float64"),
+        ("word", "Float64", "expected str, got Float64"),
+        ("number", "string", "expected int, got string"),
+        ("either", "datetime64[ns]", "expected int | str, got datetime64[ns]"),
+        ("text", "float64", "expected str | bool, got float64"),
+    ],
+)
+def test_all_null_column_of_another_type_fails_a_literal_or_union(
+    column: str, dtype: str, message: str
+):
+    df = _all_null("object", columns=LITERAL_UNION_COLUMNS)
+    df[column] = pd.array([None, None], dtype=dtype)
+
+    with pytest.raises(ValidationError, match="^" + re.escape(f"Column '{column}': {message}")):
+        DataFrame[LiteralsAndUnions](df)
+
+
+def test_coerce_rebuilds_all_null_literal_and_union_columns():
+    df = pd.DataFrame(
+        {
+            "word": pd.array([None, None], dtype="Float64"),
+            "number": pd.array([None, None], dtype="string"),
+            "either": pd.Series([None, None], dtype="datetime64[ns]"),
+            "text": pd.array([None, None], dtype="float64"),
+        }
+    )
+
+    coerced = DataFrame[LiteralsAndUnions].coerce(df)
+
+    assert dict(coerced.dtypes.astype(str)) == {
+        "word": "object",
+        "number": "Int64",
+        "either": "object",
+        "text": "object",
+    }
+    assert coerced["either"].tolist() == [None, None]
+
+
+@pytest.mark.parametrize("rows", [2, 0])
+@pytest.mark.parametrize(
+    ("column", "categories"),
+    [("word", ["x", "y"]), ("number", [1, 2]), ("either", [1, 2]), ("either", [])],
+)
+def test_all_null_category_column_of_a_literal_or_union_type_passes(
+    column: str, categories: list[object], rows: int
+):
+    """A category column holds values of the dtype of its categories"""
+    df = _all_null("object", rows, columns=LITERAL_UNION_COLUMNS)
+    df[column] = pd.Categorical([None] * rows, categories=categories)
+
+    pdt.assert_frame_equal(pd.DataFrame(DataFrame[LiteralsAndUnions](df)), df)
+
+
+def test_all_null_category_column_of_another_type_fails_a_literal():
+    df = _all_null("object", columns=LITERAL_UNION_COLUMNS)
+    df["number"] = pd.Categorical([None, None], categories=["x", "y"])
+
+    with pytest.raises(ValidationError, match="^" + re.escape("Column 'number': expected int")):
+        DataFrame[LiteralsAndUnions](df)
+
+
+class MixedLiteral(Protocol):
+    a: Literal["x", 1] | None
+
+
+def test_coerce_leaves_an_all_null_literal_column_that_validation_accepts():
+    df = pd.DataFrame({"a": pd.array([None], dtype="Int64")})
+
+    coerced = DataFrame[MixedLiteral].coerce(df)
+
+    assert str(coerced["a"].dtype) == "Int64"

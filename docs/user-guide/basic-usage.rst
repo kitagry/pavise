@@ -248,6 +248,15 @@ code reading ``df["name"].str`` would break on such a column. A polars ``LazyFra
 is checked by its dtypes alone when it is created, so it rejects a ``Null`` column, which
 ``DataFrame[Schema]`` accepts; collect it first.
 
+A ``Literal`` column follows the same rule for the type of its values (``str`` for
+``Literal["a", "b"]``). A union column such as ``Optional[int | str]`` accepts a column of
+only nulls in the dtype the backend gives a column without values (``float64`` too if a
+member is ``int`` or ``float``, and ``Object`` too with polars) or in the dtype of any of its
+members, such as ``Int64``. A pandas ``category`` column is read by the dtype of its
+categories, and a polars ``Categorical`` or ``Enum`` column passes where ``str`` does.
+A ``Literal`` of values pavise has no dtype for, such as ``bytes`` or ``Enum`` members,
+accepts a column of only nulls in any dtype.
+
 When a reader can give a column of only nulls a dtype of its own, as ``pd.read_csv`` gives
 an empty column ``float64`` and a database reader may give a text column ``Float64``, use
 ``DataFrame[Schema].coerce``, which rebuilds such a column in the declared type:
@@ -492,11 +501,13 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
 * ``Optional[...]`` columns keep their nulls. With pandas, ``Optional[int]`` becomes
   ``Int64`` and ``Optional[bool]`` becomes ``boolean``. A non-optional column holding nulls
   is not converted, so validation reports the nulls.
-* A column of a single type (including a List or Struct column) holding only nulls (or no
-  rows) has no values to lose, so it is rebuilt in the declared type whatever its dtype. A
-  non-optional one still fails validation for its nulls.
-* Columns that already have the schema's type, union columns, List and Struct columns
-  holding values, and the index are left as they are. The given DataFrame is not modified.
+* A column holding only nulls (or no rows) has no values to lose, so it is rebuilt in the
+  declared type whatever its dtype: in the type of its values for a ``Literal`` column,
+  including List and Struct columns. A union column of only nulls in a dtype none of its
+  members has is rebuilt as ``object`` with pandas and ``Null`` with polars. A non-optional
+  one still fails validation for its nulls.
+* Columns that already have the schema's type, union columns holding values, List and
+  Struct columns holding values, and the index are left as they are. The given DataFrame is not modified.
 * ``coerce`` takes ``strict=`` like the constructor.
 
 ``pavise.polars.DataFrame`` has the same method. ``LazyFrame`` has none; collect it

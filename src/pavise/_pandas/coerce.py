@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 
 import numpy as np
 import pandas as pd
@@ -11,6 +11,7 @@ from pavise._annotations import (
     SchemaColumn,
     dataframe_columns,
     literal_base_type,
+    literal_types,
     nested_column_field,
 )
 from pavise._errors import ErrorCollector
@@ -20,6 +21,7 @@ from pavise._pandas.validation import (
     NULLABLE_TYPE_TO_DTYPE,
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,
+    all_null_fits,
     all_null_like,
     is_all_null,
 )
@@ -77,8 +79,18 @@ def _all_null_nested(
     return pd.Series(pd.array([None] * len(series), dtype=dtype), index=series.index, name=col_name)
 
 
+def _literal_fits_all_null(series: pd.Series, column: SchemaColumn) -> bool:
+    """Whether validation accepts a Literal column of only nulls as it is, which is then left
+    in its dtype rather than rebuilt in the type of the first value."""
+    if get_origin(column.base_type) is not Literal or not is_all_null(series):
+        return False
+    return all_null_fits(series, literal_types(get_args(column.base_type)))
+
+
 def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
     """The column converted to its declared type, or None to leave it as it is."""
+    if _literal_fits_all_null(series, column):
+        return None
     base_type = literal_base_type(column.base_type)
 
     if isinstance(base_type, pd.api.extensions.ExtensionDtype):
@@ -86,7 +98,13 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
             return None
         return _coerce_to_extension_dtype(series, base_type)
 
-    if isinstance(base_type, tuple) or base_type is Any or base_type not in TYPE_CHECKERS:
+    if isinstance(base_type, tuple):
+        # No member's dtype can be chosen for the nulls, so they get the dtype pandas gives a
+        # column without values
+        if is_all_null(series) and not all_null_fits(series, base_type):
+            return all_null_like(series, "object")
+        return None
+    if base_type is Any or base_type not in TYPE_CHECKERS:
         return None
     checker = TYPE_CHECKERS[base_type]
     if checker.dtype(series):

@@ -22,6 +22,7 @@ import pandas as pd
 from pavise._annotations import (
     SchemaColumn,
     dataframe_columns,
+    literal_types,
     nested_column_field,
     split_sensitive,
 )
@@ -678,6 +679,37 @@ def all_null_like(series: pd.Series, dtype: str) -> pd.Series:
     return pd.Series(index=series.index, dtype=dtype, name=series.name)
 
 
+def all_null_fits(series: pd.Series, types: tuple[Any, ...]) -> bool:
+    """
+    Whether a column of only nulls is in a dtype that may hold one of ``types``: the dtype
+    pandas gives a column without values, or the dtype of one of the types.
+    """
+    if any(t not in TYPE_CHECKERS for t in types):
+        # No dtype tells whether it holds such values (bytes, Enum members)
+        return True
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        # A category column holds values of the dtype of its categories
+        series = pd.Series(series.cat.categories, dtype=series.cat.categories.dtype)
+    return any(
+        _is_untyped_all_null(series, t) or (t in TYPE_CHECKERS and TYPE_CHECKERS[t].dtype(series))
+        for t in types
+    )
+
+
+def _check_all_null_dtype(series: pd.Series, types: tuple[Any, ...], col_name: str) -> None:
+    """
+    Reject a column of only nulls in a dtype none of ``types`` has.
+
+    Literal and union columns check their values one by one, which a column of only nulls
+    passes whatever its dtype, while DataFrame[S] promises that the column holds those types.
+    """
+    if types and is_all_null(series) and not all_null_fits(series, types):
+        type_names = " | ".join(getattr(t, "__name__", str(t)) for t in types)
+        raise ValidationError(
+            f"expected {type_names}, got {series.dtype}", column_name=col_name, check="dtype"
+        )
+
+
 def _check_column_type(
     df: pd.DataFrame,
     col_name: str,
@@ -723,6 +755,7 @@ def _check_column_type(
         null_mask = col_series.isna()
         if not is_optional and None not in allowed_values and null_mask.any():
             raise _null_error(col_series, col_name)
+        _check_all_null_dtype(col_series, literal_types(allowed_values), col_name)
         # isin flags nulls as not allowed, while whether nulls are allowed is decided above
         invalid_mask = ~col_series.isin(allowed_values) & ~null_mask
         if invalid_mask.any():
@@ -750,6 +783,7 @@ def _check_column_type(
         # Before the types, as for other columns
         if not is_optional and col_series.isna().any():
             raise _null_error(col_series, col_name)
+        _check_all_null_dtype(col_series, union_types, col_name)
         # Check if each value matches at least one of the union types
         invalid_mask = _invalid_value_mask(
             col_series,

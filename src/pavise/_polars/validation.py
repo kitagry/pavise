@@ -16,7 +16,12 @@ try:
 except ImportError:
     raise ImportError("Polars is not installed. Install it with: pip install pavise[polars]")
 
-from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
+from pavise._annotations import (
+    SchemaColumn,
+    dataframe_columns,
+    literal_types,
+    nested_column_field,
+)
 from pavise._errors import ErrorCollector, strict_error
 from pavise._polars.dtypes import (
     TYPE_CHECKERS,
@@ -520,6 +525,37 @@ def all_null_series(name: str, length: int, dtype: pl.DataType) -> pl.Series:
     return pl.Series(name, [], dtype=dtype).extend_constant(None, length)
 
 
+def all_null_fits(series: pl.Series, types: tuple[Any, ...]) -> bool:
+    """
+    Whether a column of only nulls is in a dtype that may hold one of ``types``: pl.Null, which
+    polars gives a column without values, or the dtype of one of the types. A union also takes
+    Object, which polars gives a column of values of several types.
+    """
+    if series.dtype == pl.Null or (len(types) > 1 and series.dtype == pl.Object):
+        return True
+    if any(t not in TYPE_CHECKERS for t in types):
+        # No dtype tells whether it holds such values (bytes, Enum members)
+        return True
+    if str in types and isinstance(series.dtype, (pl.Categorical, pl.Enum)):
+        # As for the values, which the Literal check reads as strings
+        return True
+    return any(t in TYPE_CHECKERS and TYPE_CHECKERS[t].dtype(series.dtype) for t in types)
+
+
+def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: str) -> None:
+    """
+    Reject a column of only nulls in a dtype none of ``types`` has.
+
+    Literal and union columns check their values one by one, which a column of only nulls
+    passes whatever its dtype, while DataFrame[S] promises that the column holds those types.
+    """
+    if types and is_all_null(series) and not all_null_fits(series, types):
+        type_names = " | ".join(getattr(t, "__name__", str(t)) for t in types)
+        raise ValidationError(
+            f"expected {type_names}, got {series.dtype}", column_name=col_name, check="dtype"
+        )
+
+
 def _check_column_exists(df: pl.DataFrame, col_name: str) -> None:
     """Check if a column exists in the DataFrame."""
     if col_name not in df.columns:
@@ -560,6 +596,7 @@ def _check_column_type(
         allowed_values = get_args(base_type)
         if not is_optional and None not in allowed_values and series.null_count() > 0:
             raise _null_error(series, col_name)
+        _check_all_null_dtype(series, literal_types(allowed_values), col_name)
         if (col_name, "literal") not in passed:
             # is_in propagates nulls, so nulls never count as invalid values here
             invalid_mask = ~is_in_values(series, allowed_values)
@@ -588,6 +625,7 @@ def _check_column_type(
         # Before the types, as for other columns
         if not is_optional and series.null_count() > 0:
             raise _null_error(series, col_name)
+        _check_all_null_dtype(series, union_types, col_name)
         # Check if each value matches at least one of the union types
         invalid_mask = _invalid_value_mask(
             series,
