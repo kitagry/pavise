@@ -179,75 +179,9 @@ Struct and list columns can be read-only too; :ref:`read-only-struct-columns` sh
 accept structs with extra fields and lists of them.
 
 Any other member of a ``Protocol`` schema, such as a method, a ``functools.cached_property``,
-a ``classmethod``, a ``staticmethod``, a nested class or an attribute assigned without an
-annotation, raises ``ValidationError``: type checkers would require it of every schema passed
-in, but no column can provide it. Dunder methods such as ``__repr__`` are allowed, and a
-constant can be declared with ``ClassVar``, which is not a column either.
-
-.. _schema-helpers:
-
-Helpers Next to a Schema
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-A schema ``Protocol`` declares the types of the columns, and type checkers compare it
-structurally: a member that is not a column, such as a ``classmethod`` that builds an example
-frame, would become part of the type, and a DataFrame of another schema with the same columns
-could no longer be passed where it is expected. Keep such helpers outside the ``Protocol``,
-in a module-level function or in a subclass that is not a ``Protocol``. The subclass validates
-the columns of its ``Protocol``, properties included, even one it overrides. An annotation it
-adds is a column too, while the methods and properties it declares itself are not.
-
-A pandera ``DataFrameModel`` with helpers, such as
-
-.. example-skip
-
-.. code-block:: python
-
-   class Users(pa.DataFrameModel):
-       user_id: int
-       name: str
-
-       class Config:
-           strict = True
-
-       @classmethod
-       def example(cls) -> pd.DataFrame:
-           return pd.DataFrame({"user_id": [1], "name": ["Alice"]})
-
-       @pa.check("user_id")
-       def positive(cls, user_id: pd.Series) -> pd.Series:
-           return user_id > 0
-
-becomes a ``Protocol`` of the columns, with the check as a validator (see :doc:`validators`)
-and ``strict=True`` passed when validating (see :doc:`strict-mode`), plus a subclass for the
-helpers:
-
-.. code-block:: python
-
-   from typing import Annotated
-
-   from pavise.validators import Gt
-
-   class UserColumns(Protocol):
-       user_id: Annotated[int, Gt(0)]
-       name: str
-
-   class Users(UserColumns):
-       @classmethod
-       def example(cls) -> pd.DataFrame:
-           return pd.DataFrame({"user_id": [1], "name": ["Alice"]})
-
-   users = DataFrame[Users](Users.example(), strict=True)
-
-   def count_users(df: DataFrame[UserColumns]) -> int:
-       return len(df)
-
-   count_users(users)  # OK: Users is a subclass of UserColumns
-
-Functions that take the DataFrame should expect the ``Protocol`` (``DataFrame[UserColumns]``):
-it accepts a DataFrame of ``Users`` and of any other schema with the same columns, while
-``DataFrame[Users]`` only accepts ``Users`` and its subclasses. A check across columns goes
-in a ``dataframe_check`` or ``Checked`` (see :doc:`dataframe-checks`).
+a ``classmethod`` or an attribute assigned without an annotation, raises ``ValidationError``:
+type checkers would require it of every schema passed in, but no column can provide it.
+Dunder methods such as ``__repr__`` are allowed.
 
 `PEP 767 <https://peps.python.org/pep-0767/>`_ proposes ``ReadOnly`` for attributes of a
 ``Protocol``. Once type checkers support it, Pavise will accept ``ReadOnly[...]`` column
