@@ -469,6 +469,48 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
 ``pavise.polars.DataFrame`` has the same method. ``LazyFrame`` has none; collect it
 first, see :ref:`polars-lazyframe-coerce`.
 
+Filling Nulls Before Coercing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``coerce`` never fills nulls, since that changes the data rather than its type. Schemas
+have no counterpart of pandera's ``Field(default=...)``; fill the nulls with ``fillna``
+before ``coerce`` instead:
+
+.. code-block:: python
+
+   class ActiveSchema(Protocol):
+       is_active: bool
+       score: int
+
+   raw = pd.DataFrame({"is_active": [True, None], "score": [1.0, None]})
+   active = DataFrame[ActiveSchema].coerce(raw.fillna({"is_active": False, "score": 0}))
+   print(active.dtypes.to_dict())
+
+.. example-output
+
+.. code-block:: text
+
+   {'is_active': dtype('bool'), 'score': dtype('int64')}
+
+With polars, use ``fill_null``:
+
+.. code-block:: python
+
+   import polars as pl
+   from pavise.polars import DataFrame as PolarsDataFrame
+
+   raw = pl.DataFrame({"is_active": [True, None], "score": [1.0, None]})
+   active = PolarsDataFrame[ActiveSchema].coerce(
+       raw.with_columns(pl.col("is_active").fill_null(False), pl.col("score").fill_null(0))
+   )
+   print(dict(active.schema))
+
+.. example-output
+
+.. code-block:: text
+
+   {'is_active': Boolean, 'score': Int64}
+
 Creating Empty DataFrames
 --------------------------
 
