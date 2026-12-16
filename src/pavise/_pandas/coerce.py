@@ -88,24 +88,11 @@ def _literal_fits_all_null(series: pd.Series, column: SchemaColumn) -> bool:
 
 
 def _all_null_extension_dtype(
-    series: pd.Series, base_type: Any, column: SchemaColumn
+    series: pd.Series, dtype: Any, column: SchemaColumn
 ) -> pd.Series | None:
     """A column of only nulls rebuilt in the ExtensionDtype it is declared with, which loses no
     values, or None if it is declared otherwise, holds values or has that dtype already."""
-    if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
-        if type(series.dtype) is base_type:
-            return None
-        try:
-            dtype = base_type()
-        except TypeError:
-            # Such as DatetimeTZDtype, ArrowDtype and PeriodDtype, which need a time zone, an
-            # Arrow type or a frequency: no dtype can be chosen, so validation reports it
-            return None
-    elif isinstance(base_type, pd.api.extensions.ExtensionDtype):
-        if series.dtype == base_type:
-            return None
-        dtype = base_type
-    else:
+    if not isinstance(dtype, pd.api.extensions.ExtensionDtype) or series.dtype == dtype:
         return None
     # A required column holding nulls cannot be made valid; validation reports its nulls
     if not is_all_null(series) or (not column.nullable and len(series) > 0):
@@ -127,6 +114,17 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
         return None
     base_type = literal_base_type(column.base_type)
 
+    if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
+        # Validation accepts any instance of a dtype class, such as pyarrow strings
+        if type(series.dtype) is base_type:
+            return None
+        try:
+            # Read as its default instance, as make_empty() does
+            base_type = base_type()
+        except TypeError:
+            # Such as DatetimeTZDtype, ArrowDtype and PeriodDtype, which need a time zone, an
+            # Arrow type or a frequency: no dtype can be chosen, so validation reports it
+            return None
     rebuilt = _all_null_extension_dtype(series, base_type, column)
     if rebuilt is not None:
         return rebuilt
@@ -198,6 +196,11 @@ def _coerce_to_extension_dtype(
         return converted
     if _numpy_dtype(dtype) is not None:
         return _coerce_number(series, inferred, dtype, str(dtype))
+    if isinstance(dtype, pd.StringDtype):
+        # Strings keep their values in any string dtype; other objects are never turned into
+        # strings, as numbers are not
+        if pd.api.types.infer_dtype(inferred, skipna=True) in ("string", "empty"):
+            return inferred.astype(dtype)
     return None
 
 

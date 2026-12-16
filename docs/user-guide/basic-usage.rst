@@ -497,6 +497,12 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
   categoricals into ``str``. An annotated dtype such as ``pd.DatetimeTZDtype("ns", "UTC")``
   or ``pl.Datetime("us", "UTC")`` is converted to from another time zone, but a date or
   timezone-naive column is not, since that would assume a time zone.
+* With pandas, a dtype written as a class, such as ``pd.Int64Dtype``, is converted to as its
+  default instance (``pd.Int64Dtype()``), as ``make_empty()`` gives it; a column already in
+  another instance of the class, such as ``pd.StringDtype("pyarrow")`` for ``pd.StringDtype``,
+  is left as it is. A class that needs arguments, such as ``pd.DatetimeTZDtype``, is not
+  converted to. A string dtype takes columns of Python strings, of categories of strings and
+  of other string dtypes; other values are not turned into strings.
 * Strings are not parsed into numbers or dates; such columns fail validation as before.
 * ``Optional[...]`` columns keep their nulls. With pandas, ``Optional[int]`` becomes
   ``Int64`` and ``Optional[bool]`` becomes ``boolean``. A non-optional column holding nulls

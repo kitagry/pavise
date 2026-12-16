@@ -313,3 +313,112 @@ def test_coerce_converts_a_column_named_self() -> None:
     coerced = DataFrame[SelfColumn].coerce(pd.DataFrame({"self": [1.0]}))
 
     pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"self": [1]}))
+
+
+class Int64Class(Protocol):
+    a: pd.Int64Dtype
+
+
+class Float64Class(Protocol):
+    a: pd.Float64Dtype
+
+
+class BooleanClass(Protocol):
+    a: pd.BooleanDtype
+
+
+@pytest.mark.parametrize(
+    ("schema", "values", "expected"),
+    [
+        pytest.param(Int64Class, pd.Series([1, 2]), pd.array([1, 2], dtype="Int64"), id="int"),
+        pytest.param(
+            Int64Class, pd.Series([1.0, 2.0]), pd.array([1, 2], dtype="Int64"), id="float"
+        ),
+        pytest.param(
+            Float64Class, pd.Series([1, 2]), pd.array([1.0, 2.0], dtype="Float64"), id="to-float"
+        ),
+        pytest.param(
+            BooleanClass,
+            pd.Series([True, False]),
+            pd.array([True, False], dtype="boolean"),
+            id="bool",
+        ),
+    ],
+)
+def test_coerce_converts_to_a_dtype_written_as_a_class(
+    schema: type, values: pd.Series, expected: pd.api.extensions.ExtensionArray
+) -> None:
+    """A dtype class reads as its default instance, as in validation and make_empty()"""
+    coerced = DataFrame[schema].coerce(pd.DataFrame({"a": values}))
+
+    pdt.assert_frame_equal(pd.DataFrame(coerced), pd.DataFrame({"a": expected}))
+
+
+def test_coerce_rejects_values_a_dtype_class_cannot_hold() -> None:
+    with pytest.raises(ValidationError, match="cannot coerce float64 to Int64 without losing"):
+        DataFrame[Int64Class].coerce(pd.DataFrame({"a": [1.5]}))
+
+
+def test_coerce_leaves_a_column_of_another_instance_of_a_dtype_class() -> None:
+    """Validation accepts any instance of a dtype class, such as pyarrow strings"""
+    pytest.importorskip("pyarrow")
+
+    class Strings(Protocol):
+        a: pd.StringDtype
+
+    # The storage the default instance does not have, which depends on the pandas version
+    other = "python" if pd.StringDtype().storage == "pyarrow" else "pyarrow"
+    df = pd.DataFrame({"a": pd.array(["x"], dtype=pd.StringDtype(other))})
+
+    assert df["a"].dtype != pd.StringDtype()
+    pdt.assert_frame_equal(pd.DataFrame(DataFrame[Strings].coerce(df)), df)
+
+
+class StringClass(Protocol):
+    a: pd.StringDtype
+
+
+class StringInstance(Protocol):
+    a: pd.StringDtype()  # type: ignore[valid-type]
+
+
+@pytest.mark.parametrize("schema", [StringClass, StringInstance])
+def test_coerce_converts_python_strings_to_a_string_dtype(schema: type) -> None:
+    coerced = DataFrame[schema].coerce(pd.DataFrame({"a": ["x", None]}, dtype=object))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array(["x", None], dtype=pd.StringDtype())})
+    )
+
+
+@pytest.mark.parametrize("kind", ["arrow", "category"])
+def test_coerce_converts_other_string_columns_to_a_string_dtype(kind: str) -> None:
+    if kind == "arrow":
+        pa = pytest.importorskip("pyarrow")
+        values = pd.array(["x", None], dtype=pd.ArrowDtype(pa.large_string()))
+    else:
+        values = pd.Categorical(["x", None])
+
+    coerced = DataFrame[StringClass].coerce(pd.DataFrame({"a": values}))
+
+    pdt.assert_frame_equal(
+        pd.DataFrame(coerced), pd.DataFrame({"a": pd.array(["x", None], dtype=pd.StringDtype())})
+    )
+
+
+def test_coerce_does_not_turn_other_objects_into_strings() -> None:
+    class Strings(Protocol):
+        a: pd.StringDtype
+
+    with pytest.raises(ValidationError, match="expected StringDtype"):
+        DataFrame[Strings].coerce(pd.DataFrame({"a": [1, "x"]}, dtype=object))
+
+
+def test_coerce_leaves_a_dtype_class_that_needs_arguments_to_validation() -> None:
+    """DatetimeTZDtype has no default instance: the time zone is not known"""
+
+    class Aware(Protocol):
+        a: pd.DatetimeTZDtype
+
+    with pytest.raises(ValidationError, match="expected DatetimeTZDtype"):
+        DataFrame[Aware].coerce(pd.DataFrame({"a": pd.to_datetime(["2024-01-01"])}))
