@@ -429,21 +429,16 @@ def _check_lazyframe_column_type(
         return
 
     if get_origin(base_type) is Literal:
-        # Check base type of Literal (e.g., str for Literal["a", "b"], int for Literal[1, 2])
         literal_args = get_args(base_type)
-        # pl.Null holds only nulls, which DataFrame[S] passes when the column allows them
-        if col_dtype == pl.Null and (column.nullable or None in literal_args):
-            return
-        if literal_args:
-            literal_base_type = type(literal_args[0])
-            if literal_base_type in TYPE_CHECKERS:
-                checker = TYPE_CHECKERS[literal_base_type]
-                if not checker.dtype(col_dtype):
-                    raise ValidationError(
-                        f"expected {literal_base_type.__name__}, got {col_dtype}",
-                        column_name=col_name,
-                        check="dtype",
-                    )
+        types = literal_types(literal_args)
+        # As for the values, which DataFrame[S] checks rather than the dtype: any of the
+        # values' types. Nulls in pl.Null are left to the null check on collect().
+        if types and not dtype_fits(col_dtype, types):
+            raise ValidationError(
+                f"expected {_type_names(types)}, got {col_dtype}",
+                column_name=col_name,
+                check="dtype",
+            )
         return
 
     # Handle Union types (represented as tuple) - for LazyFrame,
@@ -541,18 +536,29 @@ def all_null_series(name: str, length: int, dtype: pl.DataType) -> pl.Series:
 def all_null_fits(series: pl.Series, types: tuple[Any, ...]) -> bool:
     """
     Whether a column of only nulls is in a dtype that may hold one of ``types``: pl.Null, which
-    polars gives a column without values, or the dtype of one of the types. A union also takes
-    Object, which polars gives a column of values of several types.
+    polars gives a column without values, or a dtype ``dtype_fits`` accepts.
     """
-    if series.dtype == pl.Null or (len(types) > 1 and series.dtype == pl.Object):
+    return dtype_fits(series.dtype, types)
+
+
+def dtype_fits(dtype: pl.DataType, types: tuple[Any, ...]) -> bool:
+    """
+    Whether a column in ``dtype`` may hold one of ``types``: pl.Null, or the dtype of one of the
+    types. A union also takes Object, which polars gives a column of values of several types.
+    """
+    if dtype == pl.Null or (len(types) > 1 and dtype == pl.Object):
         return True
     if any(t not in TYPE_CHECKERS for t in types):
         # No dtype tells whether it holds such values (bytes, Enum members)
         return True
-    if str in types and isinstance(series.dtype, (pl.Categorical, pl.Enum)):
+    if str in types and isinstance(dtype, (pl.Categorical, pl.Enum)):
         # As for the values, which the Literal check reads as strings
         return True
-    return any(TYPE_CHECKERS[t].dtype(series.dtype) for t in types)
+    return any(TYPE_CHECKERS[t].dtype(dtype) for t in types)
+
+
+def _type_names(types: tuple[Any, ...]) -> str:
+    return " | ".join(dtype_name(t) for t in types)
 
 
 def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: str) -> None:
@@ -563,9 +569,10 @@ def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: s
     passes whatever its dtype, while DataFrame[S] promises that the column holds those types.
     """
     if types and is_all_null(series) and not all_null_fits(series, types):
-        type_names = " | ".join(getattr(t, "__name__", str(t)) for t in types)
         raise ValidationError(
-            f"expected {type_names}, got {series.dtype}", column_name=col_name, check="dtype"
+            f"expected {_type_names(types)}, got {series.dtype}",
+            column_name=col_name,
+            check="dtype",
         )
 
 
@@ -647,10 +654,9 @@ def _check_column_type(
         )
         if invalid_mask.any():
             samples, total_invalid = get_invalid_samples(series, invalid_mask)
-            union_type_names = " | ".join(t.__name__ for t in base_type)
             raise ValidationError.new_with_samples(
                 col_name,
-                f"expected {union_type_names}, got {series.dtype}",
+                f"expected {_type_names(union_types)}, got {series.dtype}",
                 samples,
                 total_invalid,
                 repr,
