@@ -168,12 +168,31 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
 def _inferred(series: pd.Series) -> pd.Series:
     """The column in the dtype its values infer to, if it holds Python objects or categories."""
     if series.dtype == object or isinstance(series.dtype, pd.CategoricalDtype):
-        inferred = _objects(series).infer_objects()
+        objects = _objects(series)
+        inferred = objects.infer_objects()
         # infer_objects keeps bools with nulls as objects, while boolean holds them.
         if inferred.dtype == object and pd.api.types.infer_dtype(inferred) == "boolean":
             return inferred.astype("boolean")
+        if inferred.dtype == np.float64 and objects.isna().any():
+            # infer_objects gives ints with nulls float64, which rounds those beyond 2**53
+            ints = _masked_ints(objects)
+            return inferred if ints is None else ints
         return inferred
     return series
+
+
+def _masked_ints(objects: pd.Series) -> pd.Series | None:
+    """Python ints with None as Int64 (UInt64 beyond its range), or None if they are not
+    such ints or neither dtype holds them."""
+    # "integer" leaves out bools and floats, which infer as "mixed-integer" and the like
+    if pd.api.types.infer_dtype(objects, skipna=True) != "integer":
+        return None
+    for dtype in ("Int64", "UInt64"):
+        try:
+            return objects.astype(dtype)
+        except (OverflowError, TypeError, ValueError):
+            continue
+    return None
 
 
 def _objects(series: pd.Series) -> pd.Series:
@@ -234,8 +253,8 @@ def _coerce_number(
     # int64 and uint64 wrap into each other and back, keeping only the bits.
     lost |= (converted < 0) != (values < 0)
     if original.dtype == object or isinstance(original.dtype, pd.CategoricalDtype):
-        # infer_objects gives ints with nulls float64, which rounds those beyond 2**53, so
-        # compare with the Python objects as given.
+        # infer_objects gives ints mixed with floats float64, which rounds those beyond
+        # 2**53, so compare with the Python objects as given.
         # to_numpy(dtype=object) of a categorical goes through float64 as well.
         lost |= converted.astype(object) != _objects(original).to_numpy()
     _raise_if_lost(original, lost & ~na, type_name)
