@@ -1,0 +1,118 @@
+name: Property-based tests
+
+on:
+  schedule:
+    # Every day at 03:00 JST
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      self_test:
+        description: Run only test_self_test_fails, which always fails, to check the failure reporting
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Runs that report the same failure at the same time would both open an issue
+concurrency:
+  group: property-tests
+
+jobs:
+  property-tests:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: Python 3.14, latest dependencies
+          python: "3.14"
+          install: -e .[all,hypothesis] pytest pyarrow
+        # The lower bounds, as in the test-min-versions job of test.yml
+        - name: Python 3.11, pandas 2.2.0, polars 1.0.0, hypothesis 6.70.0
+          python: "3.11"
+          install: -e .[all,hypothesis] pandas==2.2.0 polars==1.0.0 pyarrow>=10.0.0,<26 hypothesis==6.70.0 numpy==1.23.2 pytest>=7.0.0
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # Before anything that can fail, so that the report job knows the environment of a failed install
+    - name: Start the report
+      env:
+        ENVIRONMENT: ${{ matrix.name }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/pbt"
+        printf '%s' "$ENVIRONMENT" > "$RUNNER_TEMP/pbt/environment"
+
+    - name: Set up Python ${{ matrix.python }}
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ matrix.python }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+    - name: Install dependencies
+      env:
+        INSTALL: ${{ matrix.install }}
+      run: |
+        # Word splitting gives each requirement its own argument, without globbing ".[all,...]"
+        set -f
+        # shellcheck disable=SC2086
+        uv pip install --system $INSTALL
+        uv pip list --system | grep -iE '^(hypothesis|numpy|pandas|polars|pyarrow) '
+
+    - name: Run the property-based tests
+      id: tests
+      # A step timeout, unlike the job's, lets the steps below upload the report
+      timeout-minutes: 45
+      env:
+        HYPOTHESIS_PROFILE: nightly
+        PAVISE_PBT_SELF_TEST: ${{ inputs.self_test && '1' || '' }}
+        TESTS: ${{ inputs.self_test && 'tests/test_properties/test_self_test.py' || 'tests/test_properties' }}
+      run: |
+        set -o pipefail
+        python -m pytest "$TESTS" -p no:cacheprovider --junitxml="$RUNNER_TEMP/pbt/junit.xml" 2>&1 |
+          tee "$RUNNER_TEMP/pbt/pytest.log"
+
+    - name: Upload the report
+      if: ${{ failure() || (!cancelled() && steps.tests.outcome == 'cancelled') }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: pbt-${{ strategy.job-index }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/pbt
+
+  # One job reports every environment in turn: matrix jobs reporting the same failing test at
+  # the same time would each find no open issue and open one. It alone can write issues, so the
+  # tests and the dependencies installed for them never hold that token.
+  report:
+    needs: property-tests
+    if: ${{ !cancelled() && needs.property-tests.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Download the reports
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: pbt-*-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/pbt
+
+    - name: Report the failures
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        shopt -s nullglob
+        for report in "$RUNNER_TEMP"/pbt/*/; do
+          python3 .github/scripts/report_pbt_failure.py "${report}junit.xml" \
+            --environment "$(cat "${report}environment")" --log "${report}pytest.log"
+        done
