@@ -7,14 +7,21 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from pavise._annotations import SchemaColumn, dataframe_columns, literal_base_type
+from pavise._annotations import (
+    SchemaColumn,
+    dataframe_columns,
+    literal_base_type,
+    nested_column_field,
+)
 from pavise._errors import ErrorCollector
+from pavise._pandas.nested import nested_dtype
 from pavise._pandas.validation import (
     INDEX_COLUMN_NAME,
     NULLABLE_TYPE_TO_DTYPE,
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,
-    _is_untyped_all_null,
+    all_null_like,
+    is_all_null,
 )
 from pavise._pandas.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
@@ -33,10 +40,15 @@ def coerce_dataframe(df: pd.DataFrame, schema: type, errors: ErrorCollector) -> 
     """
     converted: dict[str, pd.Series] = {}
     for col_name, column in dataframe_columns(schema).items():
-        if col_name == INDEX_COLUMN_NAME or column.nested or col_name not in df.columns:
+        if col_name == INDEX_COLUMN_NAME or col_name not in df.columns:
             continue
         # Validation reports a duplicated name; there is no single column to convert.
         if len(df.columns.get_indexer_for([col_name])) > 1:
+            continue
+        if column.nested:
+            nested = _all_null_nested(df[col_name], schema, col_name, column)  # type: ignore[arg-type]
+            if nested is not None:
+                converted[col_name] = nested
             continue
         with errors.check(col_name):
             series = _coerce_column(df[col_name], column)  # type: ignore[arg-type]
@@ -50,6 +62,19 @@ def coerce_dataframe(df: pd.DataFrame, schema: type, errors: ErrorCollector) -> 
     for col_name, series in converted.items():
         result[col_name] = series
     return result
+
+
+def _all_null_nested(
+    series: pd.Series, schema: type, col_name: str, column: SchemaColumn
+) -> pd.Series | None:
+    """A List or Struct column of only nulls rebuilt in its declared dtype, which loses no
+    values, or None to leave the column as it is."""
+    if not is_all_null(series):
+        return None
+    dtype = nested_dtype(nested_column_field(schema, col_name, column))
+    if series.dtype == dtype:
+        return None
+    return pd.Series(pd.array([None] * len(series), dtype=dtype), index=series.index, name=col_name)
 
 
 def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
@@ -69,10 +94,10 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
     if not column.nullable and series.isna().any():
         # Converting cannot make it valid; validation tells that it holds nulls.
         return None
-    if _is_untyped_all_null(series):
-        # No values to lose: the column is empty or all null, so pandas gave it a fallback dtype
-        return series.astype(
-            (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
+    if is_all_null(series):
+        # No values to lose: the column is empty or all null, whatever dtype it was given
+        return all_null_like(
+            series, (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
         )
 
     inferred = _inferred(series)

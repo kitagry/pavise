@@ -1,0 +1,119 @@
+"""Tests for optional columns that hold only nulls (pandas)."""
+
+import re
+from datetime import datetime
+from typing import Annotated, Protocol
+
+import pandas as pd
+import pandas.testing as pdt
+import pytest
+
+from pavise.exceptions import ValidationError
+from pavise.pandas import DataFrame
+from pavise.validators import Ge, MaxLen
+
+
+class Optionals(Protocol):
+    s: Annotated[str, MaxLen(3)] | None
+    i: Annotated[int, Ge(0)] | None
+    f: float | None
+    d: datetime | None
+
+
+COLUMNS = ("s", "i", "f", "d")
+ALL_DTYPES = ["Float64", "Int64", "boolean", "string", "datetime64[ns]", "float64", "object"]
+
+
+def _all_null(dtype: str, rows: int = 2, columns: tuple[str, ...] = COLUMNS) -> pd.DataFrame:
+    return pd.DataFrame({c: pd.array([None] * rows, dtype=dtype) for c in columns})
+
+
+@pytest.mark.parametrize("rows", [2, 0])
+def test_all_null_object_column_passes_an_optional_column(rows: int):
+    """object is the dtype pandas gives a column without values"""
+    df = _all_null("object", rows)
+
+    pdt.assert_frame_equal(pd.DataFrame(DataFrame[Optionals](df)), df)
+
+
+@pytest.mark.parametrize("rows", [2, 0])
+def test_all_null_float64_column_passes_an_optional_number_column(rows: int):
+    """pandas stores integers with nulls as float64"""
+    df = _all_null("float64", rows, ("i", "f"))
+
+    class Numbers(Protocol):
+        i: Annotated[int, Ge(0)] | None
+        f: float | None
+
+    pdt.assert_frame_equal(pd.DataFrame(DataFrame[Numbers](df)), df)
+
+
+@pytest.mark.parametrize(
+    ("column", "dtype", "message"),
+    [
+        ("s", "float64", "expected str, got float64"),
+        ("d", "float64", "expected datetime, got float64"),
+        ("s", "Float64", "expected str, got Float64"),
+        ("s", "Int64", "expected str, got Int64"),
+        ("s", "boolean", "expected str, got boolean"),
+        ("s", "datetime64[ns]", "expected str, got datetime64[ns]"),
+        ("i", "Float64", "expected int, got Float64"),
+        ("i", "datetime64[ns]", "expected int, got datetime64[ns]"),
+    ],
+)
+def test_all_null_column_of_another_type_fails(column: str, dtype: str, message: str):
+    """DataFrame[S] promises the columns' types, which such a column would not keep"""
+    df = _all_null("object")
+    df[column] = pd.array([None, None], dtype=dtype)
+
+    with pytest.raises(ValidationError, match="^" + re.escape(f"Column '{column}': {message}")):
+        DataFrame[Optionals](df)
+
+
+@pytest.mark.parametrize("dtype", ALL_DTYPES)
+def test_coerce_gives_an_all_null_column_the_declared_dtype(dtype: str):
+    coerced = DataFrame[Optionals].coerce(_all_null(dtype))
+
+    # A string column already holds str, so it is left as it is
+    s_dtype = "string" if dtype == "string" else "object"
+    assert dict(coerced.dtypes.astype(str)) == {
+        "s": s_dtype,
+        "i": "Int64",
+        # A Float64 column already holds float, so it is left as it is
+        "f": "Float64" if dtype == "Float64" else "float64",
+        "d": "datetime64[ns]",
+    }
+    assert coerced.isna().all().all()
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "category"])
+def test_coerce_fills_an_all_null_str_column_with_none(dtype: str):
+    coerced = DataFrame[Optionals].coerce(_all_null(dtype))
+
+    assert coerced["s"].tolist() == [None, None]
+
+
+class OptionalList(Protocol):
+    tags: list[str] | None
+
+
+def test_all_null_object_column_passes_an_optional_list_column():
+    assert len(DataFrame[OptionalList](pd.DataFrame({"tags": [None]}))) == 1
+
+
+def test_all_null_column_of_another_type_fails_an_optional_list_column():
+    df = pd.DataFrame({"tags": pd.array([None], dtype="Float64")})
+
+    with pytest.raises(ValidationError, match="^Column 'tags': expected list"):
+        DataFrame[OptionalList](df)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "Float64"])
+def test_coerce_rebuilds_an_all_null_optional_list_column(dtype: str):
+    pytest.importorskip("pyarrow")
+    df = pd.DataFrame({"tags": pd.array([None, None], dtype=dtype)})
+
+    coerced = DataFrame[OptionalList].coerce(df)
+
+    assert isinstance(coerced["tags"].dtype, pd.ArrowDtype)
+    assert bool(coerced["tags"].isna().all())

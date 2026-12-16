@@ -231,14 +231,32 @@ def _single_column_schema(annotation: object) -> type:
 
 
 @pytest.mark.parametrize("base_type", ALL_NULL_BASE_TYPES)
-@pytest.mark.parametrize("null_value", [None, float("nan")])
-def test_dataframe_optional_accepts_all_null_column(base_type: type, null_value: object):
+def test_dataframe_optional_accepts_all_null_column(base_type: type):
     """An all-null column has no values to infer a dtype from, so Optional[T] accepts it"""
     schema = _single_column_schema(Optional[base_type])
 
-    df = pd.DataFrame({"v": [null_value, null_value]})
+    df = pd.DataFrame({"v": [None, None]})
     result = DataFrame[schema](df)
     pd.testing.assert_frame_equal(result, df)
+
+
+@pytest.mark.parametrize("base_type", [int, float])
+def test_dataframe_optional_number_accepts_all_nan_column(base_type: type):
+    """pandas stores integers with nulls as float64"""
+    schema = _single_column_schema(Optional[base_type])
+
+    df = pd.DataFrame({"v": [float("nan"), float("nan")]})
+    result = DataFrame[schema](df)
+    pd.testing.assert_frame_equal(result, df)
+
+
+@pytest.mark.parametrize("base_type", [str, bool, datetime, date, timedelta])
+def test_dataframe_optional_rejects_all_nan_column_of_another_type(base_type: type):
+    """float64 is a type of its own for a column of another type; coerce rebuilds it"""
+    schema = _single_column_schema(Optional[base_type])
+
+    with pytest.raises(ValidationError, match="Column 'v': expected .*, got float64"):
+        DataFrame[schema](pd.DataFrame({"v": [float("nan"), float("nan")]}))
 
 
 ALL_NULL_VALIDATED_TYPES = [
@@ -250,14 +268,11 @@ ALL_NULL_VALIDATED_TYPES = [
 
 
 @pytest.mark.parametrize(("base_type", "validator"), ALL_NULL_VALIDATED_TYPES)
-@pytest.mark.parametrize("null_value", [None, float("nan")])
-def test_dataframe_optional_all_null_column_passes_validators(
-    base_type: type, validator: object, null_value: object
-):
+def test_dataframe_optional_all_null_column_passes_validators(base_type: type, validator: object):
     """Validators see an all-null Optional column as nulls of the declared type, which they skip"""
     schema = _single_column_schema(Annotated[Optional[base_type], validator])
 
-    df = pd.DataFrame({"v": [null_value, null_value]})
+    df = pd.DataFrame({"v": [None, None]})
     result = DataFrame[schema](df)
     pd.testing.assert_frame_equal(result, df)
 

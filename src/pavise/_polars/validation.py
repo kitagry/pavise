@@ -510,6 +510,16 @@ def _null_error(series: pl.Series, col_name: str) -> ValidationError:
     )
 
 
+def is_all_null(series: pl.Series) -> bool:
+    """Whether ``series`` holds only nulls (or nothing), whatever its dtype."""
+    return series.null_count() == series.len()
+
+
+def all_null_series(name: str, length: int, dtype: pl.DataType) -> pl.Series:
+    # Built anew rather than cast: polars cannot cast every dtype to every other, even nulls
+    return pl.Series(name, [], dtype=dtype).extend_constant(None, length)
+
+
 def _check_column_exists(df: pl.DataFrame, col_name: str) -> None:
     """Check if a column exists in the DataFrame."""
     if col_name not in df.columns:
@@ -608,9 +618,10 @@ def _check_column_type(
     if not checker.dtype(col_dtype):
         # polars builds an all-null column as pl.Null since it has no values to infer a dtype
         # from. Validators reject pl.Null, while nulls of the declared type are skipped by them.
+        # A column of only nulls in a dtype of another type fails, as coerce would rebuild it.
         if not (is_optional and col_dtype == pl.Null):
             _raise_type_error_with_samples(series, col_name, checker, base_type, col_dtype)
-        series = series.cast(TYPE_TO_DTYPE[base_type])
+        series = all_null_series(series.name, series.len(), TYPE_TO_DTYPE[base_type])
 
     if not is_optional and series.null_count() > 0:
         raise _null_error(series, col_name)

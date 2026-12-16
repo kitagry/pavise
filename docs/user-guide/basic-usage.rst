@@ -237,6 +237,36 @@ Use ``Optional[T]`` for nullable columns:
 Note: In pandas, nullable integers are stored as ``float64`` when they contain nulls.
 In polars, all types are nullable by default.
 
+A column holding only nulls (or no rows) passes an ``Optional[T]`` column of a single type
+(such as ``Optional[str]``, ``Optional[datetime]`` or ``Optional[list[str]]``) only in the
+dtype the backend gives a column without values: ``object`` with pandas (or ``float64`` for an
+``Optional[int]`` or ``Optional[float]`` column, as pandas stores integers with nulls as
+``float64``), and ``Null`` with polars. In any other dtype, such as ``float64`` for an
+``Optional[str]`` column, ``Float64`` from a database reader or ``datetime64`` for an
+``Optional[int]`` column, it fails: ``DataFrame[Schema]`` promises the type of each column, and
+code reading ``df["name"].str`` would break on such a column. A polars ``LazyFrame[Schema]``
+is checked by its dtypes alone when it is created, so it rejects a ``Null`` column, which
+``DataFrame[Schema]`` accepts; collect it first.
+
+When a reader can give a column of only nulls a dtype of its own, as ``pd.read_csv`` gives
+an empty column ``float64`` and a database reader may give a text column ``Float64``, use
+``DataFrame[Schema].coerce``, which rebuilds such a column in the declared type:
+
+.. code-block:: python
+
+   import io
+   from typing import Optional, Protocol
+
+   import pandas as pd
+   from pavise.pandas import DataFrame
+
+   class Contact(Protocol):
+       user_id: int
+       email: Optional[str]
+
+   df = pd.read_csv(io.StringIO("user_id,email\n1,\n2,\n"))  # email is float64
+   contacts = DataFrame[Contact].coerce(df)  # email becomes an object column of None
+
 Optional Columns
 ~~~~~~~~~~~~~~~~
 
@@ -462,8 +492,11 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
 * ``Optional[...]`` columns keep their nulls. With pandas, ``Optional[int]`` becomes
   ``Int64`` and ``Optional[bool]`` becomes ``boolean``. A non-optional column holding nulls
   is not converted, so validation reports the nulls.
-* Columns that already have the schema's type, union and nested columns, and the index are
-  left as they are. The given DataFrame is not modified.
+* A column of a single type (including a List or Struct column) holding only nulls (or no
+  rows) has no values to lose, so it is rebuilt in the declared type whatever its dtype. A
+  non-optional one still fails validation for its nulls.
+* Columns that already have the schema's type, union columns, List and Struct columns
+  holding values, and the index are left as they are. The given DataFrame is not modified.
 * ``coerce`` takes ``strict=`` like the constructor.
 
 ``pavise.polars.DataFrame`` has the same method. ``LazyFrame`` has none; collect it
