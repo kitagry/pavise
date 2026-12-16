@@ -43,7 +43,9 @@ def test_lazyframe_accepts_a_null_dtype_for_an_optional_column_as_dataframe_does
     assert_frame_equal(LazyFrame[Optionals](df.lazy()).collect(), DataFrame[Optionals](df))
 
 
-@pytest.mark.parametrize("annotation", [float, bool, date, Literal["a", 1]])
+# typing caches Literals that differ only in order as one, so one written in another test
+# could come back with its values in the order written here
+@pytest.mark.parametrize("annotation", [float, bool, date, Literal["only-null", 7]])
 def test_lazyframe_accepts_a_null_dtype_for_other_optional_types(annotation: Any):
     class Schema(Protocol):
         a: annotation | None  # pyright: ignore[reportInvalidTypeForm]
