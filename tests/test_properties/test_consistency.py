@@ -27,6 +27,7 @@ from pavise.polars import LazyFrame
 from .schemas import (
     SCALARS,
     Backend,
+    ColumnSpec,
     SchemaSpec,
     build,
     schema_specs,
@@ -241,6 +242,15 @@ def pandas_holds(column: list[Any]) -> bool:
     return not all(isinstance(v, (int, bool)) for v in present)
 
 
+def pandas_keeps_in_object(column: ColumnSpec) -> bool:
+    """Whether the column is required and of a type whose pandas dtype is object.
+
+    Without rows, such a column passes in object on pandas, while pl.Null passes only an
+    optional column.
+    """
+    return not column.nullable and column.kind == "scalar" and column.python_type in (str, date)
+
+
 @SETTINGS
 @given(data=st.data())
 def test_pandas_and_polars_agree(data: st.DataObject):
@@ -249,9 +259,11 @@ def test_pandas_and_polars_agree(data: st.DataObject):
     The data is built from the same Python values, where pandas infers a dtype that keeps them.
     """
     spec = data.draw(schema_specs())
-    # Empty columns of untyped dtypes pass for some types and not others: #239
-    rows = data.draw(st.integers(1, 4))
+    rows = data.draw(st.integers(0, 4))
     columns = data.draw(python_columns(spec, rows))
+    assume(
+        rows or not any(pandas_keeps_in_object(c) and c.name in columns for c in spec.all_columns())
+    )
     assume(all(pandas_holds(column) for column in columns.values()))
     # pandas has no date dtype without pyarrow, so a date column takes datetime64 as well
     assume(
@@ -267,6 +279,10 @@ def test_pandas_and_polars_agree(data: st.DataObject):
         assume(False)
         raise
     pandas_df = pd.DataFrame(columns) if columns else pd.DataFrame(index=range(rows))
+    if not rows:
+        # pandas gives empty columns float64 from lists, but object from a CSV or a Series, as
+        # to columns of only nulls; polars gives both pl.Null
+        pandas_df = pandas_df.astype(object)
     for name, dtype in polars_df.schema.items():
         if dtype.is_nested():
             # pandas takes list and struct columns only as pd.ArrowDtype. Built from the values,

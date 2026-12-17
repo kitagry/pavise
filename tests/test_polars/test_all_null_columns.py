@@ -153,6 +153,45 @@ def test_all_null_column_of_another_type_fails_an_optional_list_column():
         DataFrame[OptionalList](df)
 
 
+class Address(Protocol):
+    city: str
+
+
+class RequiredNested(Protocol):
+    tags: list[str]
+    address: Address
+
+
+@pytest.mark.parametrize("rows", [0, 2])
+@pytest.mark.parametrize("column, expected", [("tags", r"list\[str\]"), ("address", "Address")])
+def test_null_dtype_fails_a_required_list_or_struct_column(rows: int, column: str, expected: str):
+    """As for a scalar column: pl.Null passes only an optional column, even without rows"""
+    df = pl.DataFrame(
+        {
+            "tags": pl.Series([[]] * rows, dtype=pl.List(pl.String)),
+            "address": pl.Series([{"city": "Tokyo"}] * rows, dtype=pl.Struct({"city": pl.String})),
+        }
+    ).with_columns(pl.Series(column, [None] * rows, dtype=pl.Null))
+    message = f"^Column '{column}': expected {expected}, got Null"
+
+    with pytest.raises(ValidationError, match=message):
+        DataFrame[RequiredNested](df)
+    with pytest.raises(ValidationError, match=message):
+        LazyFrame[RequiredNested](df.lazy())
+
+
+def test_coerce_rebuilds_an_empty_null_column_of_a_required_list_or_struct_column():
+    df = pl.DataFrame(
+        {"tags": pl.Series([], dtype=pl.Null), "address": pl.Series([], dtype=pl.Null)}
+    )
+
+    coerced = DataFrame[RequiredNested].coerce(df)
+
+    assert coerced.schema == pl.Schema(
+        {"tags": pl.List(pl.String), "address": pl.Struct({"city": pl.String})}
+    )
+
+
 class Required(Protocol):
     s: str
 
