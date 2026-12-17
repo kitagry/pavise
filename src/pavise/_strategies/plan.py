@@ -25,7 +25,7 @@ from hypothesis.errors import InvalidArgument
 
 from pavise._annotations import SchemaColumn, dataframe_columns, nested_column_field
 from pavise._bounds import is_numpy_temporal, numpy_temporal_attoseconds, temporal_kind
-from pavise._strategies.dtypes import dtype_label, dtype_spec, is_dtype
+from pavise._strategies.dtypes import dtype_label, dtype_spec, is_dtype, marker_annotation
 from pavise.checks import DataFrameCheck, get_dataframe_checks
 from pavise.validators import Custom, Ge, Gt, In, Le, Lt, MaxLen, MinLen, Range, Regex, Unique
 
@@ -300,7 +300,12 @@ INDEX = "__index__"
 
 def _plan_index(column: SchemaColumn, override: st.SearchStrategy[Any] | None) -> list[ColumnPlan]:
     """Plan the levels of the pandas index, as pavise validates them."""
-    from pavise._pandas.validation import _extract_index_name_type_and_validators
+    from pavise._pandas.validation import (
+        INDEX_LABEL,
+        _extract_index_name_type_and_validators,
+        index_level_label,
+        index_level_type,
+    )
 
     if column.missing_ok:
         raise InvalidArgument(
@@ -324,11 +329,15 @@ def _plan_index(column: SchemaColumn, override: st.SearchStrategy[Any] | None) -
         )
     plans = []
     for level, level_type in enumerate(levels):
+        level_name = label[level] if multi and isinstance(label, tuple) else None
+        # Named as validation names the index, so both report a misplaced marker alike
+        level_label = index_level_label(level, level_name) if multi else INDEX_LABEL
+        level_type, marker = index_level_type(level_type, level_label)
         # pavise validates the index against Python types only
         if KINDS.get(level_type) is None:
             raise _unsupported(INDEX, f"{_type_name(level_type)} index")
         level_column = SchemaColumn(
-            level_type, False, level_type, tuple(validators), nullable, nested=False
+            level_type, False, level_type, tuple(validators), nullable, nested=False, marker=marker
         )
         plan = _plan_column(INDEX, level_column, override, "pandas")
         plans.append(
@@ -367,7 +376,10 @@ def _plan_column(
         if len(value_types) != 1 or next(iter(value_types)) not in KINDS:
             raise _unsupported(name, f"{_type_name(base_type)} with values of mixed types")
         base_type = next(iter(value_types))
-    spec = dtype_spec(name, base_type, backend)
+    annotation = base_type
+    if column.marker is not None:
+        annotation = marker_annotation(column.marker, backend) or base_type
+    spec = dtype_spec(name, annotation, backend)
     kind = spec.kind if spec is not None else KINDS.get(base_type)
     if kind is None:
         raise _unsupported(name, f"{_type_name(base_type)} columns")

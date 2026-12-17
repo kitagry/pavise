@@ -14,7 +14,7 @@ from polars.lazyframe.in_process import InProcessQuery as PolarsInProcessQuery
 from pavise._annotations import dataframe_columns, parse_annotation
 from pavise._errors import ErrorCollector, hiding_values
 from pavise._polars.coerce import coerce_dataframe
-from pavise._polars.dtypes import dtype_for_type
+from pavise._polars.dtypes import dtype_for_type, marker_dtype
 from pavise._polars.nested import nested_dtype
 from pavise._polars.validation import validate_dataframe, validate_lazyframe_schema
 from pavise._subscript import once_per_schema, reduce_by_schema
@@ -45,6 +45,8 @@ def _build_empty_columns(schema: type) -> dict[str, pl.Series]:
     for col_name, column in dataframe_columns(schema).items():
         if column.nested:
             dtype = nested_dtype(parse_annotation(column.annotation, col_name, schema), col_name)
+        elif column.marker is not None:
+            dtype = marker_dtype(column.marker)
         else:
             dtype = dtype_for_type(column.base_type, col_name)
         columns[col_name] = pl.Series([], dtype=dtype)

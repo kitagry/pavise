@@ -21,13 +21,17 @@ import pandas as pd
 
 from pavise._annotations import (
     INDEX_COLUMN_NAME,
+    DtypeMarker,
     SchemaColumn,
     dataframe_columns,
     literal_types,
+    marked_type_name,
     nested_column_field,
+    split_dtype_marker,
     split_sensitive,
 )
 from pavise._errors import ErrorCollector, strict_error
+from pavise._pandas.markers import marker_dtype, marker_fits
 from pavise._pandas.nested import check_nested_column
 from pavise._pandas.validator_impl import (
     MAX_SAMPLE_SIZE,
@@ -482,12 +486,14 @@ def _extract_index_name_type_and_validators(
     index_name = None
     validators = []
     is_optional = False
+    markers: list[Any] = []
 
     if get_origin(annotation) is Annotated:
         args = get_args(annotation)
-        base_type = args[0]
         # Sensitive changes only how errors show values, which validation does not see
         metadata, _ = split_sensitive(list(args[1:]))
+        markers = [m for m in metadata if isinstance(m, DtypeMarker)]
+        metadata = [m for m in metadata if not isinstance(m, DtypeMarker)]
 
         if metadata and isinstance(metadata[0], (str, tuple)):
             index_name = metadata[0]
@@ -495,7 +501,7 @@ def _extract_index_name_type_and_validators(
         else:
             validators = metadata
 
-        annotation = base_type
+        annotation = args[0]
 
     origin = get_origin(annotation)
     # Handle both Union[int, str] and int | str (PEP 604)
@@ -503,10 +509,12 @@ def _extract_index_name_type_and_validators(
         args = get_args(annotation)
         if len(args) == 2 and type(None) in args:
             is_optional = True
-            base_type = args[0] if args[1] is type(None) else args[1]
-            return base_type, index_name, validators, is_optional
+            annotation = args[0] if args[1] is type(None) else args[1]
 
-    return annotation, index_name, validators, is_optional
+    # Markers stay on the type (inside Optional), as on each level of a MultiIndex:
+    # index_level_type
+    marked: Any = Annotated[(annotation, *markers)] if markers else annotation
+    return marked, index_name, validators, is_optional
 
 
 def _check_index_type(df: pd.DataFrame, expected_type: type, errors: ErrorCollector) -> None:
@@ -554,6 +562,7 @@ def _check_index_values(
     label: str,
 ) -> None:
     """Check the type, nulls and validators of the index or a level of a MultiIndex."""
+    base_type, marker = index_level_type(base_type, label)
     if base_type not in TYPE_CHECKERS:
         raise ValidationError(f"unsupported type: {base_type}", INDEX_COLUMN_NAME, label=label)
 
@@ -574,8 +583,21 @@ def _check_index_values(
             failures=invalid_values(values, invalid_mask),
             label=label,
         )
+    _check_marker(values.dtype, base_type, marker, INDEX_COLUMN_NAME, label)
 
     apply_validators(values, validators, INDEX_COLUMN_NAME, base_type, errors, label)
+
+
+def index_level_type(level_type: Any, label: str | None) -> tuple[Any, DtypeMarker | None]:
+    """The type of the index or a MultiIndex level, and its marker (Annotated[int, Bits(32)])."""
+    if get_origin(level_type) is not Annotated:
+        return level_type, None
+    base_type, *metadata = get_args(level_type)
+    rest, marker = split_dtype_marker(metadata, base_type, INDEX_COLUMN_NAME, label)
+    if rest:
+        # The index takes validators on the whole annotation only
+        return level_type, None
+    return base_type, marker
 
 
 def _check_multiindex_type(
@@ -883,7 +905,7 @@ def _check_column_type(
     if is_optional and not dtype_ok and _is_untyped_all_null(col_series, base_type):
         # Validators reject the dtype without values (Range on object), while nulls of the
         # declared type are skipped by them as in any other Optional column.
-        col_series = all_null_like(col_series, NULLABLE_TYPE_TO_DTYPE[base_type])
+        col_series = all_null_like(col_series, declared_dtype(base_type, column.marker, True))
     elif not dtype_ok:
         invalid_mask = _invalid_value_mask(col_series, checker.value, null_valid=True)
         samples, total_invalid = get_invalid_samples(col_series, invalid_mask)
@@ -896,5 +918,31 @@ def _check_column_type(
             check="dtype",
             failures=invalid_values(col_series, invalid_mask),
         )
+    else:
+        _check_marker(col_dtype, base_type, column.marker, col_name)
 
     apply_validators(col_series, validators, col_name, base_type, errors)
+
+
+def declared_dtype(base_type: Any, marker: DtypeMarker | None, nullable: bool) -> str:
+    """The dtype of a column of a Python type, narrowed by its marker."""
+    if marker is not None:
+        return marker_dtype(marker, nullable)
+    return (NULLABLE_TYPE_TO_DTYPE if nullable else TYPE_TO_DTYPE)[base_type]
+
+
+def _check_marker(
+    dtype: Any,
+    base_type: Any,
+    marker: DtypeMarker | None,
+    col_name: str,
+    label: str | None = None,
+) -> None:
+    """Reject a dtype of the column's type that the marker narrows away, such as int32 for Int64."""
+    if marker is not None and not marker_fits(marker, dtype):
+        raise ValidationError(
+            f"expected {marked_type_name(base_type, marker)}, got {dtype}",
+            column_name=col_name,
+            check="dtype",
+            label=label,
+        )

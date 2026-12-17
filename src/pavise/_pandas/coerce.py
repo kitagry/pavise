@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal, get_args, get_origin
 
 import numpy as np
@@ -12,16 +13,17 @@ from pavise._annotations import (
     SchemaColumn,
     dataframe_columns,
     literal_base_type,
+    marked_type_name,
     nested_column_field,
 )
 from pavise._errors import ErrorCollector
+from pavise._pandas.markers import marker_fits
 from pavise._pandas.nested import nested_dtype
 from pavise._pandas.validation import (
-    NULLABLE_TYPE_TO_DTYPE,
     TYPE_CHECKERS,
-    TYPE_TO_DTYPE,
     all_null_fits,
     all_null_like,
+    declared_dtype,
     is_all_null,
     literal_all_null_fits,
 )
@@ -144,22 +146,24 @@ def _coerce_column(series: pd.Series, column: SchemaColumn) -> pd.Series | None:
     if base_type is Any or base_type not in TYPE_CHECKERS:
         return None
     checker = TYPE_CHECKERS[base_type]
-    if checker.dtype(series):
+    marker = column.marker
+    if checker.dtype(series) and (marker is None or marker_fits(marker, series.dtype)):
         return None
     if not column.nullable and series.isna().any():
         # Converting cannot make it valid; validation tells that it holds nulls.
         return None
+    target = declared_dtype(base_type, marker, column.nullable)
     if is_all_null(series):
         # No values to lose: the column is empty or all null, whatever dtype it was given
-        return all_null_like(
-            series, (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
-        )
+        return all_null_like(series, target)
+    if base_type is datetime and checker.dtype(series):
+        # Of the wrong time zone: adding or dropping one would change what the values mean
+        return None
 
     inferred = _inferred(series)
     if base_type in (int, float, bool):
-        target = (NULLABLE_TYPE_TO_DTYPE if column.nullable else TYPE_TO_DTYPE)[base_type]
         return _coerce_number(
-            series, inferred, pd.api.types.pandas_dtype(target), base_type.__name__
+            series, inferred, pd.api.types.pandas_dtype(target), marked_type_name(base_type, marker)
         )
     # Python objects of the declared type become its dtype, and strings are never parsed.
     return inferred if checker.dtype(inferred) else None

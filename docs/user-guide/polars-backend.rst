@@ -52,6 +52,9 @@ Python Type       polars dtype
 ``Optional[T]``   Nullable version of T
 ================  =====================
 
+To require an integer width or whether a datetime has a time zone, see
+:ref:`integer-widths-and-time-zones`.
+
 polars DataType
 ---------------
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections.abc
 import dataclasses
+import datetime
 import functools
 import sys
 import types
@@ -32,7 +33,7 @@ import typing_extensions
 from typing_extensions import is_protocol, is_typeddict
 
 from pavise.exceptions import HIDDEN, Failures, Shown, ValidationError, _as_is
-from pavise.types import NotRequiredColumn, Sensitive
+from pavise.types import Aware, Bits, Naive, NotRequiredColumn, Sensitive
 from pavise.validators import Custom, MaxLen, MinLen, Unique
 
 
@@ -443,6 +444,8 @@ class SchemaColumn:
     nested: bool
     # Whether errors must not show the column's values (or, for the index, row labels)
     sensitive: bool = False
+    # Narrows the dtypes of an int or datetime column
+    marker: DtypeMarker | None = None
 
 
 # Reading a schema's annotations costs more than checking a small DataFrame, so it is done
@@ -489,6 +492,9 @@ def _read_dataframe_columns(schema: type) -> Mapping[str, SchemaColumn]:
     for name, (annotation, missing_ok) in schema_columns(schema).items():
         base_type, validators, nullable, _ = _extract_type_and_validators(annotation)
         validators, sensitive = split_sensitive(validators)
+        # The pandas index is checked level by level, where errors name it as the index
+        label = "Index" if name == INDEX_COLUMN_NAME else None
+        validators, marker = split_dtype_marker(validators, base_type, name, label)
         columns[name] = SchemaColumn(
             annotation,
             missing_ok,
@@ -497,6 +503,7 @@ def _read_dataframe_columns(schema: type) -> Mapping[str, SchemaColumn]:
             nullable,
             is_nested_type(base_type),
             sensitive,
+            marker,
         )
     return types.MappingProxyType(columns)
 
@@ -505,6 +512,66 @@ def split_sensitive(metadata: list[Any]) -> tuple[list[Any], bool]:
     """The annotation metadata without Sensitive markers, and whether there was one."""
     rest = [item for item in metadata if not isinstance(item, Sensitive)]
     return rest, len(rest) < len(metadata)
+
+
+DtypeMarker = Bits | Naive | Aware
+_MARKED_TYPES: dict[type, type] = {Bits: int, Naive: datetime.datetime, Aware: datetime.datetime}
+
+
+def split_dtype_marker(
+    metadata: list[Any], base_type: Any, column_name: str, label: str | None = None
+) -> tuple[list[Any], DtypeMarker | None]:
+    """
+    The annotation metadata without the dtype marker, and the marker, checked against the type.
+
+    A marker inside a union member is rejected as well, as unions check values, not dtypes.
+    """
+    markers = [item for item in metadata if isinstance(item, DtypeMarker)]
+    rest = [item for item in metadata if not isinstance(item, DtypeMarker)]
+    if len(markers) > 1:
+        raise ValidationError(
+            f"{markers[0]!r} and {markers[1]!r} cannot be used together",
+            column_name=column_name,
+            label=label,
+        )
+    if isinstance(base_type, tuple):
+        member_markers = _member_markers(base_type)
+        if markers or member_markers:
+            raise ValidationError(
+                f"{(markers + member_markers)[0]!r} cannot be used on a union yet",
+                column_name=column_name,
+                label=label,
+            )
+        return rest, None
+    if not markers:
+        return rest, None
+    marker = markers[0]
+    expected = _MARKED_TYPES[type(marker)]
+    if base_type is not expected:
+        raise ValidationError(
+            f"{marker!r} can only be used on {expected.__name__}, not "
+            f"{getattr(base_type, '__name__', base_type)}",
+            column_name=column_name,
+            label=label,
+        )
+    return rest, marker
+
+
+def marked_type_name(base_type: Any, marker: DtypeMarker | None) -> str:
+    """How errors name a column's type: ``int``, or ``int (Bits(32))`` narrowed by a marker."""
+    return base_type.__name__ if marker is None else f"{base_type.__name__} ({marker!r})"
+
+
+def _member_markers(base_type: Any) -> list[DtypeMarker]:
+    """The markers on the members of a union (a tuple of types), which unions do not take."""
+    members = base_type if isinstance(base_type, tuple) else ()
+    return [
+        item
+        for member in members
+        if get_origin(member) is Annotated
+        for item in get_args(member)[1:]
+        if isinstance(item, DtypeMarker)
+    ]
 
 
 def nested_column_field(schema: type, column_name: str, column: SchemaColumn) -> Field:
@@ -652,6 +719,15 @@ def _parse(
             "Sensitive() can only be used on a column, not inside list and struct columns",
             column_name=column_name,
         )
+    markers = [v for v in validators if isinstance(v, DtypeMarker)]
+    markers += _member_markers(base_type)
+    if markers and not top_level:
+        # Not yet compared with the inner dtypes: #289
+        raise ValidationError(
+            f"{markers[0]!r} cannot be used inside list and struct columns yet",
+            column_name=column_name,
+        )
+    validators = [v for v in validators if not isinstance(v, DtypeMarker)]
     if isinstance(base_type, ForwardRef):
         base_type = base_type.__forward_arg__
     if isinstance(base_type, str):

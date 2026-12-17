@@ -17,18 +17,22 @@ except ImportError:
     raise ImportError("Polars is not installed. Install it with: pip install pavise[polars]")
 
 from pavise._annotations import (
+    DtypeMarker,
     SchemaColumn,
     dataframe_columns,
     literal_types,
+    marked_type_name,
     nested_column_field,
 )
 from pavise._errors import ErrorCollector, strict_error
 from pavise._polars.dtypes import (
     TYPE_CHECKERS,
-    TYPE_TO_DTYPE,
     TypeChecker,
+    declared_dtype,
     dtype_name,
+    dtype_passes,
     is_dtype_annotation,
+    marker_fits,
     type_names,
 )
 from pavise._polars.nested import check_nested_dtype, check_nested_values
@@ -195,7 +199,7 @@ def _build_batch_plan(
             is_in = is_in_expr(col, dtype, get_args(base_type))
             if is_in is not None:
                 plan.append(((col_name, "literal"), ~(~is_in).fill_null(False).any()))
-        elif base_type not in TYPE_CHECKERS or not TYPE_CHECKERS[base_type].dtype(dtype):
+        elif base_type not in TYPE_CHECKERS or not dtype_passes(dtype, base_type, column.marker):
             # Union columns, and columns that fail the type check or are cast first
             continue
         for i, validator in enumerate(column.validators):
@@ -428,7 +432,7 @@ def _check_lazyframe_column_type(
     ):
         # As DataFrame[S] does, which rebuilds such a column in the declared dtype before
         # applying the validators: polars gives pl.Null to a column without values
-        col_dtype = TYPE_TO_DTYPE[base_type]
+        col_dtype = declared_dtype(base_type, column.marker)
 
     # As DataFrame[S] does, before the dtype or the validators: no column can hold such a type
     if isinstance(base_type, tuple):
@@ -467,6 +471,8 @@ def _check_lazyframe_column_type(
             column_name=col_name,
             check="dtype",
         )
+    else:
+        _check_marker(col_dtype, base_type, column.marker, col_name)
 
     # Orderability depends only on the dtype, so reject it here instead of waiting for collect().
     # After the dtype, as DataFrame[S] runs the validators only on a column of the right type.
@@ -755,12 +761,28 @@ def _check_column_type(
         # A column of only nulls in a dtype of another type fails, as coerce would rebuild it.
         if not (is_optional and col_dtype == pl.Null):
             _raise_type_error_with_samples(series, col_name, checker, base_type, col_dtype)
-        series = all_null_series(series.name, series.len(), TYPE_TO_DTYPE[base_type])
+        series = all_null_series(
+            series.name, series.len(), declared_dtype(base_type, column.marker)
+        )
+    else:
+        _check_marker(col_dtype, base_type, column.marker, col_name)
 
     if not is_optional and series.null_count() > 0:
         raise _null_error(series, col_name)
 
     _apply_validators(series, validators, col_name, passed, errors)
+
+
+def _check_marker(
+    dtype: pl.DataType, base_type: Any, marker: DtypeMarker | None, col_name: str
+) -> None:
+    """Reject a dtype of the column's type that the marker narrows away, such as Int32 for Int64."""
+    if marker is not None and not marker_fits(marker, dtype):
+        raise ValidationError(
+            f"expected {marked_type_name(base_type, marker)}, got {dtype}",
+            column_name=col_name,
+            check="dtype",
+        )
 
 
 def _apply_validators(

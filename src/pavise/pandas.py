@@ -42,8 +42,11 @@ def _get_dtype_for_type(
     Returns:
         String representation of pandas dtype
     """
-    from pavise._pandas.validation import TYPE_TO_DTYPE
+    from pavise._pandas.validation import TYPE_TO_DTYPE, declared_dtype, index_level_type
 
+    base_type, marker = index_level_type(base_type, label)
+    if marker is not None:
+        return declared_dtype(base_type, marker, nullable=False)
     if isinstance(base_type, pd.api.extensions.ExtensionDtype):
         return base_type
     if isinstance(base_type, type) and issubclass(base_type, pd.api.extensions.ExtensionDtype):
@@ -169,7 +172,10 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
 
         from pavise._annotations import dataframe_columns, parse_annotation
         from pavise._pandas.nested import nested_dtype
-        from pavise._pandas.validation import _extract_index_name_type_and_validators
+        from pavise._pandas.validation import (
+            _extract_index_name_type_and_validators,
+            declared_dtype,
+        )
 
         columns = {}
         index_name = None
@@ -199,7 +205,10 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
                     first_value = literal_values[0]
                     base_type = type(first_value)
 
-            dtype = _get_dtype_for_type(base_type, col_name)
+            if column.marker is not None:
+                dtype = declared_dtype(base_type, column.marker, nullable=False)
+            else:
+                dtype = _get_dtype_for_type(base_type, col_name)
             columns[col_name] = pd.Series([], dtype=dtype)
 
         # Create pandas DataFrame first, set the index, then convert to typed DataFrame

@@ -52,6 +52,9 @@ Python Type       pandas dtype
 ``Optional[T]``   Nullable version of T
 ================  =====================
 
+To require an integer width or whether a datetime has a time zone, see
+:ref:`integer-widths-and-time-zones`.
+
 pyarrow-backed temporal columns (``dtype_backend="pyarrow"``) are accepted as well:
 ``date`` accepts ``date32``/``date64`` and ``timestamp`` columns, ``datetime`` accepts
 ``timestamp`` columns, and ``timedelta`` accepts ``duration`` columns.
