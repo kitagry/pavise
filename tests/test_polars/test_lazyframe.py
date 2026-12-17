@@ -559,9 +559,10 @@ BOUND_COLUMNS = {
     "List": pl.Series([[1]]),
     "Null": pl.Series([], dtype=pl.Null),
 }
-# Literal columns are left out: DataFrame checks their values rather than the dtype (#250)
 BOUNDED = [
     Annotated[int, Ge(0)],
+    Annotated[Literal[1, 2], Ge(0)],
+    Annotated[Literal[1, "x"], Ge(0)],
     Annotated[int | None, Ge(0)],
     Annotated[int | float, Ge(0)],
     Annotated[pl.Int64, Ge(0)],
