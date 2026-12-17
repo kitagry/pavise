@@ -283,7 +283,8 @@ Supported Dtypes
      - ``pd.ArrowDtype`` of a pyarrow struct
 
 A list whose element dtype is ``Null`` (for example ``pl.List(pl.Null)``, which polars infers
-from empty lists) is accepted for any element type.
+from empty lists) is accepted for any element type. A column whose own dtype is ``Null``
+passes only an ``Optional`` list or struct column, as for other columns.
 
 pandas supports nested columns only as ``pd.ArrowDtype`` (pyarrow is required). An ``object``
 column holding Python lists or dicts is rejected:

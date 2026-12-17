@@ -42,6 +42,13 @@ def check_nested_dtype(
     When ``errors`` does not fail fast, each path is checked on its own, as columns are, and
     the paths of the wrong type are kept in ``errors.failed_paths``.
     """
+    if dtype == pl.Null and not field.nullable:
+        # As for a scalar column: a column of pl.Null, even without rows, has no dtype to
+        # hold the declared type, so only an optional one takes it (#239)
+        error = nested_error(
+            f"expected {format_field(field)}, got {dtype}", column_name, column_name, "dtype"
+        )
+        return errors.reject(error, column_name, column_name)
     _check_dtype(field, dtype, column_name, column_name, strict, errors)
 
 

@@ -77,11 +77,19 @@ def check_nested_column(
             column_name=column_name,
             check="dtype",
         )
+
+    import pyarrow as pa
+
+    if pa.types.is_null(arrow_type) and not field.nullable:
+        # As for a scalar column: a column of the null type, even without rows, has no dtype
+        # to hold the declared type, so only an optional one takes it (#239)
+        error = nested_error(
+            f"expected {format_field(field)}, got {series.dtype}", column_name, column_name, "dtype"
+        )
+        return errors.reject(error, column_name, column_name)
     _check_type(field, arrow_type, str(series.dtype), column_name, column_name, strict, errors)
     if errors.path_failed(column_name, column_name):
         return
-
-    import pyarrow as pa
 
     values = pa.array(series)
     if isinstance(values, pa.ChunkedArray):

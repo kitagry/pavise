@@ -266,6 +266,11 @@ categories, and a polars ``Categorical`` or ``Enum`` column passes where ``str``
 A ``Literal`` of values pavise has no dtype for, such as ``bytes`` or ``Enum`` members,
 accepts a column of only nulls in any dtype.
 
+A required column of a single type passes only in a dtype of its type, even without rows,
+list and struct columns included: ``pl.DataFrame({"tags": []})`` gives ``tags`` the dtype
+``Null``, which fails a ``list[str]`` column as it fails an ``int`` one.
+``DataFrame[Schema].coerce`` rebuilds such a column in the declared dtype.
+
 When a reader can give a column of only nulls a dtype of its own, as ``pd.read_csv`` gives
 an empty column ``float64`` and a database reader may give a text column ``Float64``, use
 ``DataFrame[Schema].coerce``, which rebuilds such a column in the declared type:

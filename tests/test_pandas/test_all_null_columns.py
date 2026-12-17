@@ -119,6 +119,59 @@ def test_coerce_rebuilds_an_all_null_optional_list_column(dtype: str):
     assert bool(coerced["tags"].isna().all())
 
 
+class Address(Protocol):
+    city: str
+
+
+class RequiredNested(Protocol):
+    tags: list[str]
+    address: Address
+
+
+@pytest.mark.parametrize("rows", [0, 2])
+@pytest.mark.parametrize("column, expected", [("tags", r"list\[str\]"), ("address", "Address")])
+def test_arrow_null_column_fails_a_required_list_or_struct_column(
+    rows: int, column: str, expected: str
+):
+    """As for a scalar column: an untyped dtype passes only an optional column, even without rows"""
+    pa = pytest.importorskip("pyarrow")
+    df = pd.DataFrame(
+        {
+            "tags": pd.Series([[]] * rows, dtype=pd.ArrowDtype(pa.list_(pa.string()))),
+            "address": pd.Series(
+                [{"city": "Tokyo"}] * rows,
+                dtype=pd.ArrowDtype(pa.struct([("city", pa.string())])),
+            ),
+        }
+    )
+    df[column] = pd.Series([None] * rows, dtype=pd.ArrowDtype(pa.null()))
+
+    with pytest.raises(ValidationError, match=f"^Column '{column}': expected {expected}, got null"):
+        DataFrame[RequiredNested](df)
+
+
+@pytest.mark.parametrize("dtype", ["object", "null"])
+def test_coerce_rebuilds_an_empty_untyped_required_list_or_struct_column(dtype: str):
+    pa = pytest.importorskip("pyarrow")
+    untyped = pd.ArrowDtype(pa.null()) if dtype == "null" else dtype
+    df = pd.DataFrame(
+        {"tags": pd.Series([], dtype=untyped), "address": pd.Series([], dtype=untyped)}
+    )
+
+    coerced = DataFrame[RequiredNested].coerce(df)
+
+    assert coerced["tags"].dtype == pd.ArrowDtype(pa.list_(pa.string()))
+    assert coerced["address"].dtype == pd.ArrowDtype(pa.struct([("city", pa.string())]))
+
+
+@pytest.mark.parametrize("rows", [0, 2])
+def test_arrow_null_column_passes_an_optional_list_column(rows: int):
+    pa = pytest.importorskip("pyarrow")
+    df = pd.DataFrame({"tags": pd.Series([None] * rows, dtype=pd.ArrowDtype(pa.null()))})
+
+    assert len(DataFrame[OptionalList](df)) == rows
+
+
 class LiteralsAndUnions(Protocol):
     word: Literal["x", "y"] | None
     number: Literal[1, 2] | None
