@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import inspect
 import re
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
@@ -213,13 +214,27 @@ class TestLazyFrameCollectInBackground:
         assert_frame_equal(result, pl.DataFrame({"a": [1, 2]}))
 
     def test_cancel_interrupts_the_query(self):
-        # A cross join of 9 billion rows, so the query is still running when it is cancelled
-        slow = pl.LazyFrame({"a": range(3_000_000)}).join(
-            pl.LazyFrame({"b": range(3_000)}), how="cross"
-        )
-        query = LazyFrame[SimpleSchema](slow).collect(background=True)
+        cancelled = threading.Event()
 
-        query.cancel()
+        def wait_for_cancel(df: pl.DataFrame) -> pl.DataFrame:
+            cancelled.wait(timeout=10)
+            return df
+
+        # The query cannot finish before it is cancelled: it waits in its first step, and
+        # polars checks for the interruption in the step after it. The step after is needed
+        # because polars does not check inside a Python function, so a cancel while it runs
+        # alone would let the query finish. A query kept running by its size instead could
+        # fail on its size first (#295).
+        gated = (
+            pl.LazyFrame({"a": [1, 2]}).map_batches(wait_for_cancel).with_columns(pl.col("a") + 1)
+        )
+        query = LazyFrame[SimpleSchema](gated).collect(background=True)
+
+        try:
+            query.cancel()
+        finally:
+            # Release the query even if cancel() fails, so its thread does not wait out the timeout
+            cancelled.set()
 
         with pytest.raises(pl.exceptions.ComputeError, match="interrupted"):
             query.fetch_blocking()
