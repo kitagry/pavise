@@ -134,3 +134,67 @@ def test_read_open_issues_reads_every_page_of_the_rest_listing_without_pull_requ
         {"number": 8, "body": ""},
         {"number": 10, "body": "last"},
     ]
+
+
+def test_report_comments_on_the_issue_it_opened_for_an_earlier_environment():
+    # The second environment must not depend on the API listing the issue that the first one
+    # opened seconds before
+    failure = Failure("tests/x.py::test_small", MESSAGE)
+    reports = [
+        report_pbt_failure.Report("Python 3.14", [failure], ""),
+        report_pbt_failure.Report("Python 3.11", [failure], ""),
+    ]
+    posted: list[list[str]] = []
+
+    def post(command: list[str]) -> str:
+        posted.append(command)
+        return "https://github.com/kitagry/pavise/issues/42\n" if command[1] == "create" else ""
+
+    report_pbt_failure.report(reports, [], run_url=RUN_URL, post=post)
+
+    assert [command[:2] for command in posted] == [["issue", "create"], ["issue", "comment"]]
+    assert posted[1][2] == "42"
+    assert "Python 3.11" in posted[1][-1]
+
+
+def test_report_comments_on_the_issue_it_opened_for_a_test_in_the_report_twice():
+    # pytest writes a second testcase for a test whose teardown raised after it failed
+    reports = [
+        report_pbt_failure.Report(
+            "Python 3.14",
+            [Failure("tests/x.py::test_small", MESSAGE), Failure("tests/x.py::test_small", "oops")],
+            "",
+        )
+    ]
+    posted: list[list[str]] = []
+
+    def post(command: list[str]) -> str:
+        posted.append(command)
+        return "https://github.com/kitagry/pavise/issues/42\n" if command[1] == "create" else ""
+
+    report_pbt_failure.report(reports, [], run_url=RUN_URL, post=post)
+
+    assert [command[:3] for command in posted] == [
+        ["issue", "create", "--title"],
+        ["issue", "comment", "42"],
+    ]
+
+
+def test_read_report_of_a_run_that_failed_before_pytest(tmp_path: Path):
+    (tmp_path / "environment").write_text("Python 3.11")
+
+    assert report_pbt_failure.read_report(tmp_path) == report_pbt_failure.Report(
+        "Python 3.11", [], ""
+    )
+
+
+def test_read_report_reads_the_failures_and_the_end_of_the_log(tmp_path: Path):
+    (tmp_path / "environment").write_text("Python 3.14")
+    (tmp_path / "junit.xml").write_text(JUNIT)
+    (tmp_path / "pytest.log").write_text("\n".join(str(i) for i in range(100)))
+
+    read = report_pbt_failure.read_report(tmp_path)
+
+    assert read.environment == "Python 3.14"
+    assert read.failures == read_failures(JUNIT)
+    assert read.log_tail.splitlines() == [str(i) for i in range(70, 100)]

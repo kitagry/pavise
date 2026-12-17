@@ -110,9 +110,6 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
-      run: |
-        shopt -s nullglob
-        for report in "$RUNNER_TEMP"/pbt/*/; do
-          python3 .github/scripts/report_pbt_failure.py "${report}junit.xml" \
-            --environment "$(cat "${report}environment")" --log "${report}pytest.log"
-        done
+      # Every environment in one call, which remembers the issues it opens: a test failing in
+      # both gets one issue and a comment
+      run: python3 .github/scripts/report_pbt_failure.py "$RUNNER_TEMP"/pbt/*/
