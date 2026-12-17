@@ -432,27 +432,18 @@ def _check_lazyframe_column_type(
                 column_name=col_name,
                 check="dtype",
             )
-        return
-
-    if get_origin(base_type) is Literal:
-        literal_args = get_args(base_type)
-        types = literal_types(literal_args)
-        # As for the values, which DataFrame[S] checks rather than the dtype: any of the
-        # values' types. Nulls in pl.Null are left to the null check on collect().
+    elif get_origin(base_type) is Literal or isinstance(base_type, tuple):
+        # As DataFrame[S] checks each value against the types rather than the dtype: a dtype of
+        # one of them, or one that may hold values of several (Object), whose values are checked
+        # on collect(). Nulls in pl.Null are left to the null check on collect().
+        types = base_type if isinstance(base_type, tuple) else literal_types(get_args(base_type))
         if types and not dtype_fits(col_dtype, types):
             raise ValidationError(
                 f"expected {_type_names(types)}, got {col_dtype}",
                 column_name=col_name,
                 check="dtype",
             )
-        return
-
-    if isinstance(base_type, tuple):
-        # Which member each value has is known only from the values, checked on collect()
-        return
-
-    checker = TYPE_CHECKERS[base_type]
-    if not checker.dtype(col_dtype):
+    elif not TYPE_CHECKERS[base_type].dtype(col_dtype):
         raise ValidationError(
             f"expected {base_type.__name__}, got {col_dtype}",
             column_name=col_name,
