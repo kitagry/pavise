@@ -1,15 +1,15 @@
 """Tests for optional columns that hold only nulls (polars)."""
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
-from typing import Annotated, Literal, Optional, Protocol
+from typing import Annotated, Any, Literal, Optional, Protocol
 
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
 from pavise.exceptions import ValidationError
-from pavise.polars import DataFrame
+from pavise.polars import DataFrame, LazyFrame
 from pavise.validators import Ge, MaxLen
 
 
@@ -33,6 +33,79 @@ def test_all_null_column_of_null_dtype_passes_an_optional_column(rows: int):
     df = _all_null(pl.Null, rows)
 
     assert_frame_equal(DataFrame[Optionals](df), df)
+
+
+@pytest.mark.parametrize("rows", [2, 0])
+def test_lazyframe_accepts_a_null_dtype_for_an_optional_column_as_dataframe_does(rows: int):
+    """The schema alone tells that a pl.Null column holds only nulls"""
+    df = _all_null(pl.Null, rows)
+
+    assert_frame_equal(LazyFrame[Optionals](df.lazy()).collect(), DataFrame[Optionals](df))
+
+
+# typing caches Literals that differ only in order as one, so one written in another test
+# could come back with its values in the order written here
+@pytest.mark.parametrize("annotation", [float, bool, date, Literal["only-null", 7]])
+def test_lazyframe_accepts_a_null_dtype_for_other_optional_types(annotation: Any):
+    class Schema(Protocol):
+        a: annotation | None  # pyright: ignore[reportInvalidTypeForm]
+
+    lf = pl.LazyFrame({"a": pl.Series([None], dtype=pl.Null)})
+
+    assert_frame_equal(LazyFrame[Schema](lf).collect(), lf.collect())
+
+
+def test_lazyframe_accepts_a_null_dtype_for_a_literal_that_allows_none():
+    class Schema(Protocol):
+        a: Literal["a", None]
+
+    lf = pl.LazyFrame({"a": pl.Series([None], dtype=pl.Null)})
+
+    assert_frame_equal(LazyFrame[Schema](lf).collect(), lf.collect())
+
+
+@pytest.mark.parametrize(
+    ("annotation", "message"),
+    [
+        # As DataFrame does: the validators see the declared dtype, or pl.Null for a Literal
+        # or union, which it does not rebuild
+        (Annotated[str | None, Ge(1)], "Ge requires a numeric or temporal column, got String"),
+        (Annotated[Literal[1, 2] | None, Ge(1)], "Ge requires a numeric .* got Null"),
+        (Annotated[int | str | None, Ge(1)], "Ge requires a numeric .* got Null"),
+        (complex | None, "unsupported type"),
+    ],
+)
+def test_lazyframe_rejects_a_null_dtype_for_an_optional_column_dataframe_rejects(
+    annotation: Any, message: str
+):
+    class Schema(Protocol):
+        a: annotation  # pyright: ignore[reportInvalidTypeForm]
+
+    lf = pl.LazyFrame({"a": pl.Series([None], dtype=pl.Null)})
+
+    with pytest.raises(ValidationError, match=message):
+        DataFrame[Schema](lf.collect())
+    with pytest.raises(ValidationError, match=message):
+        LazyFrame[Schema](lf)
+
+
+def test_lazyframe_rejects_a_null_dtype_for_an_optional_column_declared_with_a_dtype():
+    """As DataFrame does: the column must have the declared dtype"""
+
+    class Schema(Protocol):
+        a: pl.Date | None
+
+    with pytest.raises(ValidationError, match="expected Date, got Null"):
+        LazyFrame[Schema](pl.LazyFrame({"a": pl.Series([None], dtype=pl.Null)}))
+
+
+@pytest.mark.parametrize("annotation", [int, float, str, bool, date, datetime])
+def test_lazyframe_rejects_a_null_dtype_for_a_non_optional_column(annotation: type):
+    class Schema(Protocol):
+        a: annotation  # pyright: ignore[reportInvalidTypeForm]
+
+    with pytest.raises(ValidationError, match=f"expected {annotation.__name__}, got Null"):
+        LazyFrame[Schema](pl.LazyFrame({"a": pl.Series([], dtype=pl.Null)}))
 
 
 @pytest.mark.parametrize(
