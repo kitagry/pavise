@@ -71,6 +71,8 @@ class ColumnSpec:
     unique: bool = False
     # The Python type of a scalar or dtype column
     python_type: Any = None
+    # The values of a Literal column
+    literals: tuple[Any, ...] = ()
 
     @property
     def declared(self) -> Any:
@@ -119,6 +121,7 @@ def scalar_columns(draw: st.DrawFn, name: str, backend: Backend | None) -> Colum
     """A column of a scalar type, with validators, nulls and backend dtypes."""
     kind: Any = draw(st.sampled_from([*SCALARS, "literal", "union", "list", "struct", "any"]))
     validators: list[Any] = []
+    literals: list[Any] = []
     needs_override = False
     label = kind if isinstance(kind, str) else "scalar"
     if kind == "literal":
@@ -181,6 +184,7 @@ def scalar_columns(draw: st.DrawFn, name: str, backend: Backend | None) -> Colum
         not_required=draw(st.integers(0, 4)) == 0,
         kind=label,
         python_type=kind if label in ("scalar", "dtype") else None,
+        literals=tuple(literals),
         unique=any(isinstance(v, Unique) for v in validators),
     )
 
