@@ -285,6 +285,17 @@ def _run_dataframe_check(df: pl.DataFrame, check: DataFrameCheck, schema_cols: l
                 f"got {evaluated.width} columns",
                 check=check_name,
             )
+        n_chunks = df.n_chunks()
+        if (
+            n_chunks > 1
+            and evaluated.height != 1
+            and (evaluated.height != df.height or df.height == n_chunks)
+        ):
+            # polars < 1.10 evaluates an Expr of literals alone, such as pl.lit(True), once per
+            # chunk of the DataFrame. An Expr of a column gives a value per row or one value, so
+            # the copy that rechunking makes is paid only when the values do not tell which, as
+            # when each chunk holds one row, or when the Expr is wrong and fails below anyway.
+            evaluated = df.rechunk().select(result)
         result = evaluated.to_series()
         # Aggregations like pl.col("a").sum() == 100 evaluate to one value for the whole frame.
         if result.len() == 1 and df.height != 1:

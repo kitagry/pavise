@@ -1,5 +1,8 @@
 """Tests for DataFrame-level checks (@dataframe_check) on the polars backend."""
 
+import os
+import subprocess
+import sys
 from typing import Protocol
 
 import pytest
@@ -235,3 +238,54 @@ def test_row_check_reports_rows_when_no_schema_column_is_present():
         DataFrame[AbsentColumnsSchema](pl.DataFrame({"x": [-1, 1]}))
 
     assert exc_info.value.invalid_samples == [(0, {})]
+
+
+_LITERAL_CHECK_SCRIPT = """
+from typing import Protocol
+
+import polars as pl
+
+from pavise.checks import dataframe_check
+from pavise.exceptions import ValidationError
+from pavise.polars import DataFrame
+
+
+@dataframe_check(lambda df: pl.lit(True), name="always")
+class Passing(Protocol):
+    a: float
+
+
+@dataframe_check(lambda df: pl.lit(False), name="never")
+class Failing(Protocol):
+    a: float
+
+
+# DataFrames of several chunks, of which polars < 1.10 evaluates pl.lit once each. In the
+# second, that gives as many values as there are rows; newer polars merges its chunks.
+for sizes in ([4, 5], [1] * 5):
+    df = pl.concat([pl.DataFrame({"a": [1.0] * n}) for n in sizes], rechunk=False)
+    assert df.n_chunks() in (1, len(sizes)) and (sizes != [4, 5] or df.n_chunks() == 2)
+    assert DataFrame[Passing](df).height == sum(sizes)
+    try:
+        DataFrame[Failing](df)
+    except ValidationError as e:
+        assert str(e) == "DataFrame check 'never' failed", str(e)
+    else:
+        raise AssertionError("no error")
+"""
+
+
+def test_literal_check_gives_one_value_on_a_dataframe_of_several_chunks():
+    """polars < 1.10 with few threads evaluates a literal once per chunk (pavise#269); the
+    thread pool is fixed when polars is imported, so the check runs in a new process"""
+    env = {**os.environ, "POLARS_MAX_THREADS": "2"}
+
+    result = subprocess.run(
+        [sys.executable, "-c", _LITERAL_CHECK_SCRIPT],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
