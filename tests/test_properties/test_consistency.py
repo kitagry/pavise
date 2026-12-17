@@ -187,6 +187,9 @@ def test_coerce_gives_valid_dataframes_with_the_same_values(backend: Backend, da
         how = data.draw(st.sampled_from(["keep", "loosen", "nulls"]), label=c.name)
         if c.kind in KNOWN_COERCE_GAPS.get(backend, ()):
             how = "keep"
+        if how == "loosen" and c.kind == "literal" and len({type(v) for v in c.literals}) > 1:
+            # coerce leaves a Literal of values of several types as it leaves a union: #290
+            how = "keep"
         series = valid[c.name] if backend == "pandas" else valid.get_column(c.name)
         # coerce leaves a column of several types holding values as it is, a union or a Literal
         # of values of several types alike, as it cannot tell which type to convert to
@@ -250,12 +253,17 @@ def pandas_holds(column: list[Any]) -> bool:
 
 
 def pandas_keeps_in_object(column: ColumnSpec) -> bool:
-    """Whether the column is required and of a type whose pandas dtype is object.
+    """Whether the column is required and of a type whose pandas dtype is object, or a Literal
+    of values of such a type alone.
 
     Without rows, such a column passes in object on pandas, while pl.Null passes only an
     optional column.
     """
-    return not column.nullable and column.kind == "scalar" and column.python_type in (str, date)
+    if column.nullable:
+        return False
+    if column.kind == "literal":
+        return {type(v) for v in column.literals} == {str}
+    return column.kind == "scalar" and column.python_type in (str, date)
 
 
 @SETTINGS

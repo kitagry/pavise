@@ -12,7 +12,6 @@ from pavise._annotations import (
     SchemaColumn,
     dataframe_columns,
     literal_base_type,
-    literal_types,
     nested_column_field,
 )
 from pavise._errors import ErrorCollector
@@ -23,7 +22,12 @@ from pavise._polars.dtypes import (
     is_dtype_annotation,
 )
 from pavise._polars.nested import nested_dtype
-from pavise._polars.validation import all_null_fits, all_null_series, is_all_null
+from pavise._polars.validation import (
+    all_null_fits,
+    all_null_series,
+    is_all_null,
+    literal_dtype_fits,
+)
 from pavise._polars.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
 
@@ -72,10 +76,11 @@ def _all_null_dtype(series: pl.Series, column: SchemaColumn) -> pl.DataType | No
         return None
     # A Literal column validation accepts as it is (an Enum, or Int64 for Literal["a", 1]) is
     # left in its dtype rather than rebuilt in the type of the first value
-    if get_origin(column.base_type) is Literal and all_null_fits(
-        series, literal_types(get_args(column.base_type))
-    ):
-        return None
+    if get_origin(column.base_type) is Literal:
+        allowed_values = get_args(column.base_type)
+        required = not column.nullable and None not in allowed_values
+        if literal_dtype_fits(series.dtype, allowed_values, required):
+            return None
     base_type = literal_base_type(column.base_type)
     if is_dtype_annotation(base_type):
         return None if series.dtype == base_type else _annotated_dtype(base_type)

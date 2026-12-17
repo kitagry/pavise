@@ -12,7 +12,6 @@ from pavise._annotations import (
     SchemaColumn,
     dataframe_columns,
     literal_base_type,
-    literal_types,
     nested_column_field,
 )
 from pavise._errors import ErrorCollector
@@ -24,6 +23,7 @@ from pavise._pandas.validation import (
     all_null_fits,
     all_null_like,
     is_all_null,
+    literal_all_null_fits,
 )
 from pavise._pandas.validator_impl import get_invalid_samples, invalid_values
 from pavise.exceptions import ValidationError
@@ -84,7 +84,9 @@ def _literal_fits_all_null(series: pd.Series, column: SchemaColumn) -> bool:
     in its dtype rather than rebuilt in the type of the first value."""
     if get_origin(column.base_type) is not Literal or not is_all_null(series):
         return False
-    return all_null_fits(series, literal_types(get_args(column.base_type)))
+    allowed_values = get_args(column.base_type)
+    required = not column.nullable and None not in allowed_values
+    return literal_all_null_fits(series, allowed_values, required)
 
 
 def _all_null_extension_dtype(

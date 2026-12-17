@@ -745,19 +745,44 @@ def _dtype_error(
     )
 
 
-def _check_literal_types(series: pd.Series, types: tuple[Any, ...], col_name: str) -> None:
+def literal_all_null_fits(
+    series: pd.Series, allowed_values: tuple[Any, ...], required: bool
+) -> bool:
     """
-    Reject a Literal column in a dtype none of its values' ``types`` has, as a column of those
+    Whether a Literal column of only nulls is in a dtype that may hold its values. A Literal of
+    values of one type is a column of that type, which takes the dtype pandas gives a column
+    without values only when it is Optional, even without rows; values of several types or of
+    no dtype have none to rebuild the column in.
+    """
+    types = literal_types(allowed_values)
+    if required and len(types) == 1 and types[0] in TYPE_CHECKERS:
+        return TYPE_CHECKERS[types[0]].dtype(_categories_or_self(series))
+    return all_null_fits(series, types)
+
+
+def _check_literal_types(
+    series: pd.Series, allowed_values: tuple[Any, ...], required: bool, col_name: str
+) -> None:
+    """
+    Reject a Literal column in a dtype none of its values' types has, as a column of those
     types (or their union) would be rejected, before its values are compared: 1.0 == 1 and
     True == 1 would let a float64 or bool column pass Literal[1].
     """
+    types = literal_types(allowed_values)
     if not types or any(t not in TYPE_CHECKERS for t in types):
         # No dtype tells whether it holds such values (bytes, Enum members)
         return
     if len(types) == 1:
-        _check_all_null_dtype(series, types, col_name)
+        if is_all_null(series):
+            if literal_all_null_fits(series, allowed_values, required):
+                return
+            raise ValidationError(
+                f"expected {types[0].__name__}, got {series.dtype}",
+                column_name=col_name,
+                check="dtype",
+            )
         checker = TYPE_CHECKERS[types[0]]
-        if is_all_null(series) or checker.dtype(_categories_or_self(series)):
+        if checker.dtype(_categories_or_self(series)):
             return
         raise _dtype_error(
             series, types, col_name, _invalid_value_mask(series, checker.value, null_valid=True)
@@ -810,9 +835,10 @@ def _check_column_type(
     if get_origin(base_type) is Literal:
         allowed_values = get_args(base_type)
         null_mask = col_series.isna()
-        if not is_optional and None not in allowed_values and null_mask.any():
+        required = not is_optional and None not in allowed_values
+        if required and null_mask.any():
             raise _null_error(col_series, col_name)
-        _check_literal_types(col_series, literal_types(allowed_values), col_name)
+        _check_literal_types(col_series, allowed_values, required, col_name)
         # isin flags nulls as not allowed, while whether nulls are allowed is decided above
         invalid_mask = ~col_series.isin(allowed_values) & ~null_mask
         if invalid_mask.any():
