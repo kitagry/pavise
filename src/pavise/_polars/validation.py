@@ -533,8 +533,11 @@ def is_all_null(series: pl.Series) -> bool:
 
 
 def all_null_series(name: str, length: int, dtype: pl.DataType) -> pl.Series:
-    # Built anew rather than cast: polars cannot cast every dtype to every other, even nulls
-    return pl.Series(name, [], dtype=dtype).extend_constant(None, length)
+    # Built anew rather than cast: polars cannot cast every dtype to every other, even nulls.
+    # Rechunked as polars < 1.9 leaves a Null series from extend_constant in two chunks, and
+    # evaluates pl.lit once per chunk: the DataFrame coerce gives back would get a value per
+    # chunk from pl.lit. DataFrame checks rechunk on their own (_run_dataframe_check) (#268).
+    return pl.Series(name, [], dtype=dtype).extend_constant(None, length).rechunk()
 
 
 def all_null_fits(series: pl.Series, types: tuple[Any, ...]) -> bool:
