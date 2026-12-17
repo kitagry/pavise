@@ -187,13 +187,10 @@ def test_coerce_gives_valid_dataframes_with_the_same_values(backend: Backend, da
         how = data.draw(st.sampled_from(["keep", "loosen", "nulls"]), label=c.name)
         if c.kind in KNOWN_COERCE_GAPS.get(backend, ()):
             how = "keep"
-        if how == "loosen" and c.kind == "literal" and len({type(v) for v in c.literals}) > 1:
-            # coerce leaves a Literal of values of several types as it leaves a union: #290
-            how = "keep"
         series = valid[c.name] if backend == "pandas" else valid.get_column(c.name)
         # coerce leaves a column of several types holding values as it is, a union or a Literal
-        # of values of several types alike, as it cannot tell which type to convert to
-        several_types = c.kind == "union" or (c.kind == "literal" and c.needs_override)
+        # of values of several types alike (#290), as it cannot tell which type to convert to
+        several_types = c.kind == "union" or len({type(v) for v in c.literals}) > 1
         if how == "loosen" and not several_types:
             series = loosened(series)
         elif how == "nulls":
