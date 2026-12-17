@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import time
 from collections.abc import Awaitable, Callable
+from datetime import date
 from typing import Any, Literal, Protocol
 
 import pytest
@@ -431,6 +432,49 @@ class TestLazyFrameLiteralType:
         lf = pl.LazyFrame({"status": ["pending", "approved"], "priority": [1, 2]})
         result = LazyFrame[LiteralSchema](lf)
         assert isinstance(result, pl.LazyFrame)
+
+
+class MixedLiteral(Protocol):
+    a: Literal["x", 0]
+
+
+@pytest.mark.parametrize(
+    "series",
+    [
+        pl.Series(["x"]),
+        pl.Series([0]),
+        pl.Series([0], dtype=pl.Int8),
+        pl.Series(["x"], dtype=pl.Categorical),
+        pl.Series(["x", 0], dtype=pl.Object),
+        pl.Series([], dtype=pl.Null),
+    ],
+    ids=lambda series: str(series.dtype),
+)
+def test_mixed_literal_accepts_the_dtype_of_any_of_its_values_as_dataframe_does(
+    series: pl.Series,
+):
+    df = pl.DataFrame({"a": series})
+
+    collected = LazyFrame[MixedLiteral](df.lazy()).collect()
+
+    # Object columns compare by identity in assert_frame_equal
+    assert collected.to_dict(as_series=False) == DataFrame[MixedLiteral](df).to_dict(
+        as_series=False
+    )
+
+
+def test_mixed_literal_rejects_a_dtype_of_none_of_its_values():
+    lf = pl.LazyFrame({"a": [date(2026, 1, 1)]})
+
+    with pytest.raises(ValidationError, match=r"^Column 'a': expected str \| int, got Date$"):
+        LazyFrame[MixedLiteral](lf)
+
+
+def test_values_of_a_mixed_literal_are_checked_on_collect():
+    lf = LazyFrame[MixedLiteral](pl.LazyFrame({"a": [1]}))
+
+    with pytest.raises(ValidationError, match="expected one of"):
+        lf.collect()
 
 
 class ReadOnlyScore(Protocol):
