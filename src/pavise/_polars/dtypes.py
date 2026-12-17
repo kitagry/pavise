@@ -106,6 +106,11 @@ def dtype_name(base_type: Any) -> str:
     return getattr(base_type, "__name__", str(base_type))
 
 
+def type_names(types: tuple[Any, ...]) -> str:
+    """Name the types of a union or Literal for error messages, as ``str | int``."""
+    return " | ".join(dtype_name(t) for t in types)
+
+
 def dtype_for_type(
     base_type: Any, column: str | None = None, path: str | None = None
 ) -> pl.DataType:

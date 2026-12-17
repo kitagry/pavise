@@ -136,3 +136,57 @@ def test_literal_column_in_another_dtype_shows_only_the_values_of_another_type()
         DataFrame[OneOrTwo](df)
 
     assert [(case.row, case.value) for case in excinfo.value.failure_cases] == [(2, "z")]
+
+
+class NestedXOrZero(Protocol):
+    a: list[Literal["x", 0]]
+
+
+@pytest.mark.parametrize("values", [pl.Series([[0, 0]]), pl.Series([["x"]])])
+def test_nested_literal_of_several_types_accepts_a_dtype_of_any_of_them(values: pl.Series):
+    df = pl.DataFrame({"a": values})
+
+    DataFrame[NestedXOrZero](df)
+    LazyFrame[NestedXOrZero](df.lazy()).collect()
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        (pl.Series([[0.0]]), "Column 'a[]': expected str | int, got Float64"),
+        (pl.Series([[True]]), "Column 'a[]': expected str | int, got Boolean"),
+        (pl.Series([[1]]), "Column 'a[]': expected one of ('x', 0), got invalid values"),
+        (pl.Series([["y"]]), "Column 'a[]': expected one of ('x', 0), got invalid values"),
+    ],
+)
+def test_nested_literal_of_several_types_rejects_other_dtypes_and_values(
+    values: pl.Series, message: str
+):
+    with pytest.raises(ValidationError, match="^" + re.escape(message)):
+        DataFrame[NestedXOrZero](pl.DataFrame({"a": values}))
+
+
+class NestedZeroOrHalf(Protocol):
+    a: list[Literal[0, 1.5]]  # pyright: ignore[reportInvalidTypeForm]
+
+
+@pytest.mark.parametrize("values", [pl.Series([[0.0, 1.5]]), pl.Series([[0]])])
+def test_nested_literal_of_ints_and_floats_accepts_equal_values_of_the_other_type(
+    values: pl.Series,
+):
+    DataFrame[NestedZeroOrHalf](pl.DataFrame({"a": values}))
+
+
+def test_nested_literal_of_ints_and_floats_rejects_values_of_neither():
+    with pytest.raises(ValidationError, match=r"^Column 'a\[\]': expected one of \(0, 1\.5\)"):
+        DataFrame[NestedZeroOrHalf](pl.DataFrame({"a": [[1]]}))
+
+
+def test_nested_literal_of_a_supported_and_an_unsupported_type_names_both():
+    class Schema(Protocol):
+        a: list[Literal["x", b"y"]]
+
+    with pytest.raises(
+        ValidationError, match="^" + re.escape("Column 'a[]': expected str | bytes, got Int64")
+    ):
+        DataFrame[Schema](pl.DataFrame({"a": [[1]]}))

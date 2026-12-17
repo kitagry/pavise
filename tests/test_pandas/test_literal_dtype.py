@@ -1,10 +1,11 @@
 """Tests that a Literal column takes the dtypes a column of its values' type takes (pandas)."""
 
 import re
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from pavise.exceptions import ValidationError
@@ -93,3 +94,73 @@ def test_coerce_converts_a_literal_column_to_its_values_type():
 
     assert df["a"].dtype == "int64"
     assert df["a"].tolist() == [1, 2]
+
+
+class NestedXOrZero(Protocol):
+    a: list[Literal["x", 0]]
+
+
+def _list_column(values: list[Any], element: Any) -> pd.Series:
+    return pd.Series(values, dtype=pd.ArrowDtype(pa.list_(element)))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [_list_column([[0, 0]], pa.int64()), _list_column([["x"]], pa.string())],
+)
+def test_nested_literal_of_several_types_accepts_a_dtype_of_any_of_them(values: pd.Series):
+    DataFrame[NestedXOrZero](pd.DataFrame({"a": values}))
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        (
+            _list_column([[0.0]], pa.float64()),
+            "Column 'a[]': expected str | int, got double",
+        ),
+        (_list_column([[True]], pa.bool_()), "Column 'a[]': expected str | int, got bool"),
+        (
+            _list_column([[1]], pa.int64()),
+            "Column 'a[]': expected one of ('x', 0), got invalid values",
+        ),
+        (
+            _list_column([["y"]], pa.string()),
+            "Column 'a[]': expected one of ('x', 0), got invalid values",
+        ),
+    ],
+)
+def test_nested_literal_of_several_types_rejects_other_dtypes_and_values(
+    values: pd.Series, message: str
+):
+    with pytest.raises(ValidationError, match="^" + re.escape(message)):
+        DataFrame[NestedXOrZero](pd.DataFrame({"a": values}))
+
+
+class NestedZeroOrHalf(Protocol):
+    a: list[Literal[0, 1.5]]  # pyright: ignore[reportInvalidTypeForm]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [_list_column([[0.0, 1.5]], pa.float64()), _list_column([[0]], pa.int64())],
+)
+def test_nested_literal_of_ints_and_floats_accepts_equal_values_of_the_other_type(
+    values: pd.Series,
+):
+    DataFrame[NestedZeroOrHalf](pd.DataFrame({"a": values}))
+
+
+def test_nested_literal_of_ints_and_floats_rejects_values_of_neither():
+    with pytest.raises(ValidationError, match=r"^Column 'a\[\]': expected one of \(0, 1\.5\)"):
+        DataFrame[NestedZeroOrHalf](pd.DataFrame({"a": _list_column([[1]], pa.int64())}))
+
+
+def test_nested_literal_of_a_supported_and_an_unsupported_type_names_both():
+    class Schema(Protocol):
+        a: list[Literal["x", b"y"]]
+
+    with pytest.raises(
+        ValidationError, match="^" + re.escape("Column 'a[]': expected str | bytes, got ")
+    ):
+        DataFrame[Schema](pd.DataFrame({"a": _list_column([[1]], pa.int64())}))

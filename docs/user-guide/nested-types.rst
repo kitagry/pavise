@@ -38,7 +38,9 @@ Pavise checks each level of a nested column:
 * That the column, the list elements and the struct fields hold no nulls unless they are
   ``Optional``. A null struct row is checked as the column's value only, so the fields of a
   null struct are not reported as null
-* That list elements and struct fields annotated with ``Literal`` hold only its values
+* That list elements and struct fields annotated with ``Literal`` hold only its values. Their
+  dtype is that of the type of the values, or of any of them for values of several types
+  (``Literal["a", 0]`` takes a list of strings or of integers)
 
 Mark a struct field that may be absent with ``NotRequiredColumn``:
 

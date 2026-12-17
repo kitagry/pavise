@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import date
 from typing import Any, Literal, NoReturn, get_args, get_origin
 
 import polars as pl
@@ -13,13 +14,19 @@ from pavise._annotations import (
     Scalar,
     StructOf,
     format_field,
-    literal_base_type,
+    literal_types,
     nested_error,
     nested_path,
     nested_violation_error,
+    scalar_types,
 )
 from pavise._errors import ErrorCollector
-from pavise._polars.dtypes import TYPE_CHECKERS, dtype_for_type, dtype_name, is_dtype_annotation
+from pavise._polars.dtypes import (
+    TYPE_CHECKERS,
+    dtype_for_type,
+    is_dtype_annotation,
+    type_names,
+)
 from pavise._polars.validator_impl import (
     BOUND_VALIDATORS,
     MAX_SAMPLE_SIZE,
@@ -106,17 +113,18 @@ def _check_dtype(
 
 def _check_scalar_dtype(field: Field, dtype: pl.DataType, column_name: str, path: str) -> None:
     assert isinstance(field.node, Scalar)
-    expected = literal_base_type(field.node.type)
-    if is_dtype_annotation(expected):
-        matches = dtype == expected
-    elif expected in TYPE_CHECKERS:
-        matches = TYPE_CHECKERS[expected].dtype(dtype)
+    expected = scalar_types(field.node.type)
+    if is_dtype_annotation(expected[0]):
+        matches = dtype == expected[0]
     else:
-        raise nested_error(f"unsupported type: {dtype_name(expected)}", column_name, path)
+        # A Literal of values of several types takes the dtype of any of them, as a union does
+        matches = any(t in TYPE_CHECKERS and TYPE_CHECKERS[t].dtype(dtype) for t in expected)
+        if not matches and all(t not in TYPE_CHECKERS for t in expected):
+            raise nested_error(f"unsupported type: {type_names(expected)}", column_name, path)
 
     if not matches:
         raise nested_error(
-            f"expected {dtype_name(expected)}, got {dtype}", column_name, path, "dtype"
+            f"expected {type_names(expected)}, got {dtype}", column_name, path, "dtype"
         )
 
     # Orderability depends only on the dtype, so reject it before LazyFrame.collect()
@@ -261,7 +269,7 @@ def _check_values(
             passed_below = passed_below and passed
     elif get_origin(node.type) is Literal and not errors.path_failed(column_name, path):
         allowed = get_args(node.type)
-        invalid = ~is_in_values(values, [v for v in allowed if v is not None])
+        invalid = ~is_in_values(values, _literal_values_of_dtype(allowed, values.dtype))
         if invalid.any():
             with errors.check(column_name, path):
                 _raise_for_rows(
@@ -287,6 +295,30 @@ def _check_values(
                 violation, check_name(validator), values, rows(), column, column_name, path
             )
     return True
+
+
+def _literal_values_of_dtype(allowed: tuple[Any, ...], dtype: pl.DataType) -> list[Any]:
+    """
+    The values of a Literal a column in ``dtype`` may hold, so that is_in gets values of one
+    type and does not fall back to comparing the Python values one by one.
+    """
+    if len(literal_types(allowed)) <= 1:
+        return [v for v in allowed if v is not None]
+
+    def fits(value: Any) -> bool:
+        t = type(value)
+        if t not in TYPE_CHECKERS:
+            # No dtype tells whether it holds such values (bytes, Enum members)
+            return True
+        return (
+            TYPE_CHECKERS[t].dtype(dtype)
+            # 0 == 0.0, so a Float64 column passes Literal[0, 1.5] as at the top level
+            or (t in (int, float) and dtype.is_numeric())
+            # is_in reads a date as midnight on a Datetime column
+            or (t is date and dtype == pl.Datetime)
+        )
+
+    return [v for v in allowed if v is not None and fits(v)]
 
 
 def _find_nested_violation(
