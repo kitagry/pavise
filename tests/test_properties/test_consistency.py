@@ -7,6 +7,7 @@ backends) is tested on its own elsewhere; these tests check that they agree with
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any, get_args
 
@@ -49,13 +50,16 @@ def draw_frame(data: st.DataObject, spec: SchemaSpec, backend: Backend) -> Any:
         return data.draw(strategy)
     except InvalidArgument as e:
         # What the strategies say they do not generate: no value within the validators, a
-        # unique float32, or validators rejecting every value of an override
+        # unique float32, validators rejecting every value of an override, or a unique key that
+        # keeps rejecting generated rows, as with two keys over few values (see the docstring of
+        # pavise.strategies.pandas.dataframes)
         message = str(e)
         assume(
             "no value satisfies" not in message
             and "Unique on a Float32" not in message
             and "single-precision" not in message
             and "still rejected" not in message
+            and "still had duplicate rows" not in message
         )
         raise
 
@@ -247,18 +251,19 @@ def test_pandas_and_polars_agree(data: st.DataObject):
     """pandas, polars and polars' LazyFrame accept the same schema and data alike.
 
     The data is built from the same Python values, where pandas infers a dtype that keeps them.
+    pandas is left out where its date columns take datetimes, which the polars ones do not.
     """
     spec = data.draw(schema_specs())
     # Empty columns of untyped dtypes pass for some types and not others: #239
     rows = data.draw(st.integers(1, 4))
     columns = data.draw(python_columns(spec, rows))
     assume(all(pandas_holds(column) for column in columns.values()))
-    # pandas has no date dtype without pyarrow, so a date column takes datetime64 as well
-    assume(
-        not any(
-            c.python_type is date and any(isinstance(v, datetime) for v in columns.get(c.name, []))
-            for c in spec.all_columns()
-        )
+    # pandas has no date dtype without pyarrow, so a date column, or a date member of a union,
+    # takes datetime64 as well: only the polars backends are compared on such data
+    datetimes_for_date = any(
+        (c.python_type is date or date in get_args(c.annotation))
+        and any(isinstance(v, datetime) for v in columns.get(c.name, []))
+        for c in spec.all_columns()
     )
     try:
         polars_df = pl.DataFrame(columns)
@@ -278,10 +283,11 @@ def test_pandas_and_polars_agree(data: st.DataObject):
     note(f"columns: {[(c.name, c.annotation, c.not_required) for c in spec.all_columns()]}")
     note(f"pandas dtypes: {pandas_df.dtypes.to_dict()}, polars schema: {polars_df.schema}")
     schema = build(spec)
-    validations = {
-        "pandas": lambda: PandasDataFrame[schema](pandas_df),
-        "polars": lambda: PolarsDataFrame[schema](polars_df),
+    validations: dict[str, Callable[[], object]] = {
+        "polars": lambda: PolarsDataFrame[schema](polars_df)
     }
+    if not datetimes_for_date:
+        validations["pandas"] = lambda: PandasDataFrame[schema](pandas_df)
     # DataFrame accepts Literal values in a dtype of none of their types, which LazyFrame
     # rejects: #250
     other_type = any(
@@ -289,14 +295,10 @@ def test_pandas_and_polars_agree(data: st.DataObject):
         for c in spec.all_columns()
         if c.kind == "literal"
     )
-    # A date member of a union takes datetimes on DataFrame, which LazyFrame rejects: #262
-    datetimes_for_date = any(
-        date in get_args(c.annotation) and any(isinstance(v, datetime) for v in columns[c.name])
-        for c in spec.all_columns()
-        if c.kind == "union" and c.name in columns
-    )
-    if not other_type and not datetimes_for_date:
+    if not other_type:
         validations["polars lazy"] = lambda: LazyFrame[schema](polars_df.lazy()).collect()
+    # With pandas and LazyFrame both left out, polars has nothing to agree with
+    assume(len(validations) > 1)
     outcomes = {}
     for name, validate in validations.items():
         try:
