@@ -29,6 +29,7 @@ from pavise._polars.dtypes import (
     TypeChecker,
     dtype_name,
     is_dtype_annotation,
+    type_names,
 )
 from pavise._polars.nested import check_nested_dtype, check_nested_values
 from pavise._polars.validator_impl import (
@@ -447,7 +448,7 @@ def _check_lazyframe_column_type(
         types = base_type if isinstance(base_type, tuple) else literal_types(get_args(base_type))
         if types and not dtype_fits(col_dtype, types):
             raise ValidationError(
-                f"expected {_type_names(types)}, got {col_dtype}",
+                f"expected {type_names(types)}, got {col_dtype}",
                 column_name=col_name,
                 check="dtype",
             )
@@ -566,10 +567,6 @@ def dtype_fits(dtype: pl.DataType, types: tuple[Any, ...]) -> bool:
     return any(TYPE_CHECKERS[t].dtype(dtype) for t in types)
 
 
-def _type_names(types: tuple[Any, ...]) -> str:
-    return " | ".join(dtype_name(t) for t in types)
-
-
 def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: str) -> None:
     """
     Reject a column of only nulls in a dtype none of ``types`` has.
@@ -579,7 +576,7 @@ def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: s
     """
     if types and is_all_null(series) and not all_null_fits(series, types):
         raise ValidationError(
-            f"expected {_type_names(types)}, got {series.dtype}",
+            f"expected {type_names(types)}, got {series.dtype}",
             column_name=col_name,
             check="dtype",
         )
@@ -606,7 +603,7 @@ def _dtype_error(
     samples, total_invalid = get_invalid_samples(series, invalid_mask)
     return ValidationError.new_with_samples(
         col_name,
-        f"expected {_type_names(types)}, got {series.dtype}",
+        f"expected {type_names(types)}, got {series.dtype}",
         samples,
         total_invalid,
         repr,
@@ -631,7 +628,7 @@ def _check_literal_types(series: pl.Series, types: tuple[Any, ...], col_name: st
         return
     if is_all_null(series):
         raise ValidationError(
-            f"expected {_type_names(types)}, got {series.dtype}",
+            f"expected {type_names(types)}, got {series.dtype}",
             column_name=col_name,
             check="dtype",
         )

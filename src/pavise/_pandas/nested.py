@@ -17,9 +17,11 @@ from pavise._annotations import (
     StructOf,
     format_field,
     literal_base_type,
+    literal_types,
     nested_error,
     nested_path,
     nested_violation_error,
+    scalar_types,
 )
 from pavise._errors import ErrorCollector
 from pavise._pandas.validator_impl import MAX_SAMPLE_SIZE, _to_python_scalar, find_violation
@@ -164,14 +166,48 @@ def _check_type(
 def _check_scalar_type(
     node: Scalar, arrow_type: Any, shown: str, column_name: str, path: str
 ) -> None:
-    expected = literal_base_type(node.type)
-    if expected is Any:
+    expected = scalar_types(node.type)
+    if Any in expected:
         return
-    name = getattr(expected, "__name__", str(expected))
-    if expected not in _ARROW_PREDICATES:
-        raise nested_error(f"unsupported type: {name}", column_name, path)
-    if not _matches(arrow_type, _ARROW_PREDICATES[expected]):
-        raise nested_error(f"expected {name}, got {shown}", column_name, path, "dtype")
+    # A Literal of values of several types takes the type of any of them, as a union does
+    if any(_matches_type(arrow_type, t) for t in expected):
+        return
+    names = " | ".join(map(_type_name, expected))
+    if all(t not in _ARROW_PREDICATES for t in expected):
+        raise nested_error(f"unsupported type: {names}", column_name, path)
+    raise nested_error(f"expected {names}, got {shown}", column_name, path, "dtype")
+
+
+def _type_name(t: Any) -> str:
+    return getattr(t, "__name__", str(t))
+
+
+def _matches_type(arrow_type: Any, t: Any) -> bool:
+    return t in _ARROW_PREDICATES and _matches(arrow_type, _ARROW_PREDICATES[t])
+
+
+def _literal_values_of_type(allowed: tuple[Any, ...], arrow_type: Any) -> list[Any]:
+    """
+    The values of a Literal an ``arrow_type`` array may hold, all of one Python type, as Arrow
+    builds an array of one type.
+    """
+    if len(literal_types(allowed)) <= 1:
+        return [v for v in allowed if v is not None]
+    is_float = _matches_type(arrow_type, float)
+    numeric = is_float or _matches_type(arrow_type, int)
+    found: list[Any] = []
+    for value in allowed:
+        if value is None:
+            continue
+        if _matches_type(arrow_type, type(value)):
+            found.append(value)
+        elif numeric and type(value) in (int, float):
+            # 0 == 0.0, so a float column passes Literal[0, 1.5] as at the top level
+            if is_float:
+                found.append(float(value))
+            elif float(value).is_integer():
+                found.append(int(value))
+    return found
 
 
 def _raise_for_positions(
@@ -300,7 +336,7 @@ def _check_values(
             passed_below = passed_below and passed
     elif get_origin(node.type) is Literal and not errors.path_failed(column_name, path):
         allowed = get_args(node.type)
-        non_null = [v for v in allowed if v is not None]
+        non_null = _literal_values_of_type(allowed, values.type)
         value_set = pa.array(non_null) if non_null else pa.array([], type=values.type)
         in_set = pc.call_function("is_in", [values], pc.SetLookupOptions(value_set))
         invalid = ~in_set.to_numpy(zero_copy_only=False)
