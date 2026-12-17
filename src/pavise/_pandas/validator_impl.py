@@ -381,10 +381,25 @@ def invalid_values(series: pd.Series, invalid_mask: pd.Series) -> Failures:
     # Taken now, so changes to the DataFrame after the error do not show in it (pandas < 3
     # shares the data without copy-on-write), and only the failing values are kept
     invalid = series.iloc[positions].copy()
-    return lambda: [
-        (_to_python_scalar(row), _to_python_scalar(value))
-        for row, value in zip(invalid.index, invalid.to_list())
-    ]
+    return lambda: list(
+        zip(_to_python_scalars(invalid.index.tolist()), _to_python_scalars(invalid.to_list()))
+    )
+
+
+def _to_python_scalars(values: list[Any]) -> list[Any]:
+    """
+    ``_to_python_scalar`` of each value, which tolist() has already done for most dtypes: only
+    a list holding a value it changes is changed one value at a time (#299).
+    """
+    types = set(map(type, values))
+    if tuple in types:
+        # A MultiIndex gives its labels as tuples that mostly hold Python scalars already, so
+        # what is in them decides, not that they are tuples
+        types.discard(tuple)
+        types.update(type(v) for value in values if type(value) is tuple for v in value)
+    if any(issubclass(t, (np.generic, tuple)) for t in types):
+        return [_to_python_scalar(value) for value in values]
+    return values
 
 
 def _to_python_scalar(value: Any) -> Any:
