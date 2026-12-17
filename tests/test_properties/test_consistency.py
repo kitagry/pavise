@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import date, datetime
-from typing import Any
+from typing import Any, get_args
 
 import pandas as pd
 import polars as pl
@@ -287,10 +287,20 @@ def test_pandas_and_polars_agree(data: st.DataObject):
         "pandas": lambda: PandasDataFrame[schema](pandas_df),
         "polars": lambda: PolarsDataFrame[schema](polars_df),
     }
-    # LazyFrame rejects pl.Null for Optional columns (#242), and checks the dtype of a Literal
-    # column, against the type of its first value (#243), where DataFrame does not (#250)
-    literal = any(c.kind == "literal" for c in spec.all_columns())
-    if not literal and not any(dtype == pl.Null for dtype in polars_df.schema.values()):
+    # DataFrame accepts Literal values in a dtype of none of their types, which LazyFrame
+    # rejects: #250
+    other_type = any(
+        {type(v) for v in columns.get(c.name, []) if v is not None} - {type(v) for v in c.literals}
+        for c in spec.all_columns()
+        if c.kind == "literal"
+    )
+    # A date member of a union takes datetimes on DataFrame, which LazyFrame rejects: #262
+    datetimes_for_date = any(
+        date in get_args(c.annotation) and any(isinstance(v, datetime) for v in columns[c.name])
+        for c in spec.all_columns()
+        if c.kind == "union" and c.name in columns
+    )
+    if not other_type and not datetimes_for_date:
         validations["polars lazy"] = lambda: LazyFrame[schema](polars_df.lazy()).collect()
     outcomes = {}
     for name, validate in validations.items():
