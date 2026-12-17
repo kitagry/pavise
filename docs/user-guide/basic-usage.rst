@@ -196,6 +196,64 @@ Dunder methods such as ``__repr__`` are allowed.
 ``Protocol``. Once type checkers support it, Pavise will accept ``ReadOnly[...]`` column
 annotations as another way to write a read-only column.
 
+.. _integer-widths-and-time-zones:
+
+Integer Widths and Time Zones
+-----------------------------
+
+An ``int`` column accepts integers of any width (``int8`` to ``int64``, unsigned too) and a
+``datetime`` column accepts datetimes with or without a time zone. To require one width or
+whether a time zone is set, use the types of ``pavise.types``:
+
+* ``Int8``, ``Int16``, ``Int32`` and ``Int64`` accept signed integers of that width only:
+  ``int64``, pandas' ``Int64`` and ``int64[pyarrow]``, or polars' ``Int64`` for ``Int64``
+* ``NaiveDatetime`` accepts datetimes without a time zone, and ``AwareDatetime`` datetimes with
+  one (any time zone), in any time unit
+
+They are short for ``Annotated[int, Bits(64)]``, ``Annotated[datetime, Naive()]`` and
+``Annotated[datetime, Aware()]``, which can be written with validators as other ``Annotated``
+columns. Whether a column may hold nulls is still decided by ``| None``:
+
+.. code-block:: python
+
+   from datetime import datetime
+   from typing import Annotated, Protocol
+
+   import pandas as pd
+   from pavise.pandas import DataFrame
+   from pavise.types import Int32, Int64, NaiveDatetime
+   from pavise.validators import Ge
+
+   class Orders(Protocol):
+       order_id: Int64
+       quantity: Annotated[Int32, Ge(0)] | None
+       ordered_at: NaiveDatetime
+
+   df = pd.DataFrame({
+       "order_id": pd.Series([1, 2], dtype="int64"),
+       "quantity": pd.Series([3, None], dtype="Int32"),
+       "ordered_at": [datetime(2024, 1, 1), datetime(2024, 1, 2)],
+   })
+   orders = DataFrame[Orders](df)
+
+.. example-raises: ValidationError
+
+.. code-block:: python
+
+   DataFrame[Orders](df.astype({"order_id": "int32"}))
+   # ValidationError: Column 'order_id': expected int (Bits(64)), got int32
+
+To type checkers the columns are still ``int`` and ``datetime``, so a ``DataFrame[Orders]``
+can be passed where a schema declaring ``order_id: int`` is expected, and the other way around.
+
+``DataFrame[Schema].coerce`` converts integers (and floats holding integers) to the declared
+width, reporting the values that do not fit, but never adds or drops a time zone, as that would
+change what the values mean. ``make_empty()`` and the hypothesis strategies give an
+``AwareDatetime`` column UTC.
+
+The types cannot be used inside list and struct columns or in unions yet. Unsigned integers
+are written with the backend's dtype, such as ``pd.UInt64Dtype`` or ``pl.UInt64``.
+
 Backend Selection
 -----------------
 

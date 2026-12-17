@@ -12,13 +12,16 @@ from pavise._annotations import (
     SchemaColumn,
     dataframe_columns,
     literal_base_type,
+    marked_type_name,
     nested_column_field,
 )
 from pavise._errors import ErrorCollector
 from pavise._polars.dtypes import (
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,
+    declared_dtype,
     dtype_name,
+    dtype_passes,
     is_dtype_annotation,
 )
 from pavise._polars.nested import nested_dtype
@@ -88,11 +91,11 @@ def _all_null_dtype(series: pl.Series, column: SchemaColumn) -> pl.DataType | No
         # No member's dtype can be chosen for the nulls, so they get the dtype polars gives a
         # column without values
         return None if all_null_fits(series, base_type) else pl.Null()
-    if base_type not in TYPE_TO_DTYPE or TYPE_CHECKERS[base_type].dtype(series.dtype):
+    if base_type not in TYPE_TO_DTYPE or dtype_passes(series.dtype, base_type, column.marker):
         return None
     # Rebuilt even for a required column: validation checks the dtype before the nulls, so
     # only in the declared dtype does it report the nulls that make the column invalid
-    return TYPE_TO_DTYPE[base_type]
+    return declared_dtype(base_type, column.marker)
 
 
 def _annotated_dtype(base_type: Any) -> pl.DataType | None:
@@ -177,10 +180,20 @@ def _target_dtype(dtype: pl.DataType, column: SchemaColumn) -> tuple[pl.DataType
 
     if isinstance(base_type, tuple) or base_type not in _SOURCES:
         return None
-    if TYPE_CHECKERS[base_type].dtype(dtype):
+    marker = column.marker
+    if dtype_passes(dtype, base_type, marker):
         return None
-    if dtype == pl.Null or _SOURCES[base_type](dtype):
-        return TYPE_TO_DTYPE[base_type], base_type.__name__
+    target = declared_dtype(base_type, marker)
+    if (
+        base_type is datetime
+        and dtype != pl.Null
+        and _has_time_zone(dtype) != _has_time_zone(target)
+    ):
+        # Adding or dropping a time zone would change what the values mean, and polars takes
+        # dates to be in UTC
+        return None
+    if dtype == pl.Null or _SOURCES[base_type](dtype) or TYPE_CHECKERS[base_type].dtype(dtype):
+        return target, marked_type_name(base_type, marker)
     return None
 
 

@@ -10,8 +10,9 @@ from typing import Any
 
 import polars as pl
 
-from pavise._annotations import literal_base_type
+from pavise._annotations import DtypeMarker, literal_base_type
 from pavise._errors import dtype_class_error
+from pavise.types import Aware, Bits
 
 
 @dataclass
@@ -92,6 +93,37 @@ TYPE_TO_DTYPE = {
     timedelta: pl.Duration(),
     Any: pl.Utf8(),
 }
+
+
+_SIGNED_INTEGERS = {8: pl.Int8(), 16: pl.Int16(), 32: pl.Int32(), 64: pl.Int64()}
+
+
+def marker_fits(marker: DtypeMarker, dtype: pl.DataType) -> bool:
+    """Whether ``dtype``, already of the marker's type (int or datetime), fits the marker."""
+    if isinstance(marker, Bits):
+        return dtype == _SIGNED_INTEGERS[marker.bits]
+    time_zone = getattr(dtype, "time_zone", None)
+    return (time_zone is not None) == isinstance(marker, Aware)
+
+
+def marker_dtype(marker: DtypeMarker) -> pl.DataType:
+    """The dtype a column of the marker is built in, as TYPE_TO_DTYPE gives for its type."""
+    if isinstance(marker, Bits):
+        return _SIGNED_INTEGERS[marker.bits]
+    # A time zone of its own would be guessed; UTC is the one without offsets
+    return pl.Datetime(time_zone="UTC") if isinstance(marker, Aware) else pl.Datetime()
+
+
+def dtype_passes(dtype: pl.DataType, base_type: Any, marker: DtypeMarker | None) -> bool:
+    """Whether validation accepts ``dtype`` for a column of a Python type and its marker."""
+    if not TYPE_CHECKERS[base_type].dtype(dtype):
+        return False
+    return marker is None or marker_fits(marker, dtype)
+
+
+def declared_dtype(base_type: Any, marker: DtypeMarker | None) -> pl.DataType:
+    """The dtype of a column of a Python type, narrowed by its marker."""
+    return TYPE_TO_DTYPE[base_type] if marker is None else marker_dtype(marker)
 
 
 def is_dtype_annotation(base_type: Any) -> bool:

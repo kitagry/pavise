@@ -63,6 +63,24 @@ def dtype_spec(name: str, annotation: Any, backend: str) -> DtypeSpec | None:
     return spec
 
 
+def marker_annotation(marker: Any, backend: str) -> Any:
+    """The dtype annotation that generates a column of the marker's dtypes, or None if the
+    column's type generates them already (naive datetimes)."""
+    from pavise.types import Naive
+
+    if isinstance(marker, Naive):
+        return None
+    if backend == "pandas":
+        import pandas as pd
+
+        from pavise._pandas.markers import marker_dtype
+
+        return pd.api.types.pandas_dtype(marker_dtype(marker, nullable=True))
+    from pavise._polars.dtypes import marker_dtype
+
+    return marker_dtype(marker)
+
+
 def is_dtype(annotation: Any) -> bool:
     """Whether ``annotation`` is a pandas or polars dtype, as a class or an instance."""
     return _is_pandas_dtype(annotation) or _is_polars_dtype(annotation)
