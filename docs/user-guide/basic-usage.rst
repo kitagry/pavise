@@ -577,6 +577,12 @@ Creating Empty DataFrames
 You can create an empty DataFrame that conforms to your schema using the ``make_empty()`` class method.
 This is useful for initializing DataFrames, creating templates, or testing.
 
+A column declared with a dtype class that needs arguments to be created, such as
+``pd.DatetimeTZDtype``, ``pd.ArrowDtype``, ``pd.PeriodDtype``, ``pl.Enum`` or ``pl.List``,
+accepts any such dtype in validation, but ``make_empty()`` cannot pick one and raises
+``ValidationError`` naming the column. Declare it with an instance, such as
+``pd.DatetimeTZDtype("ns", "UTC")``, to create empty DataFrames of the schema.
+
 pandas Backend
 ~~~~~~~~~~~~~~
 

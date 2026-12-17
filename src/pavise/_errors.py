@@ -114,3 +114,17 @@ def _hide_values(error: ValidationError, schema: type, index: str | None) -> Non
 
 def _hidden(value: Any) -> Any:
     return HIDDEN
+
+
+def dtype_class_error(
+    dtype_class: type, column: str | None, label: str | None = None, path: str | None = None
+) -> ValidationError:
+    """The error for a column declared with a dtype class that cannot be created as it is."""
+    name = dtype_class.__name__
+    return ValidationError(
+        f"make_empty cannot create a {name} without its arguments; declare the column with "
+        f"an instance, such as {name}(...)",
+        column_name=column,
+        path=path,
+        label=label,
+    )

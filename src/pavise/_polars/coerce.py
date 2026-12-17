@@ -45,7 +45,12 @@ def coerce_dataframe(df: pl.DataFrame, schema: type, errors: ErrorCollector) -> 
         if column.nested:
             # A List or Struct column of only nulls loses no values in its declared dtype
             if is_all_null(series):
-                dtype = nested_dtype(nested_column_field(schema, col_name, column))
+                try:
+                    dtype = nested_dtype(nested_column_field(schema, col_name, column))
+                except ValidationError:
+                    # A dtype class inside it, such as Enum, cannot be created without its
+                    # arguments, so validation reports the column as it is
+                    continue
                 if series.dtype != dtype:
                     converted.append(all_null_series(col_name, series.len(), dtype))
             continue

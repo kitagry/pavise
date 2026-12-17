@@ -45,6 +45,11 @@ INDEX_COLUMN_NAME = "__index__"
 INDEX_LABEL = "Index"
 
 
+def index_level_label(level: int, name: Any) -> str:
+    """How messages name a level of a MultiIndex."""
+    return f"Index level {level}" + ("" if name is None else f" ({name!r})")
+
+
 @dataclass
 class TypeChecker:
     """Type checker with both dtype-level and value-level validation."""
@@ -610,12 +615,9 @@ def _check_multiindex_type(
         )
 
     for level_idx, level_type in enumerate(level_types):
-        level_name = df.index.names[level_idx]
-        named = "" if level_name is None else f" ({level_name!r})"
+        label = index_level_label(level_idx, df.index.names[level_idx])
         values = pd.Series(df.index.get_level_values(level_idx), index=df.index)
-        _check_index_values(
-            values, level_type, is_optional, validators, errors, f"Index level {level_idx}{named}"
-        )
+        _check_index_values(values, level_type, is_optional, validators, errors, label)
 
 
 def _check_column_exists(df: pd.DataFrame, col_name: str) -> None:
