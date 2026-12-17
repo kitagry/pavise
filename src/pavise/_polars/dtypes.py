@@ -67,7 +67,8 @@ TYPE_CHECKERS = {
     ),
     date: TypeChecker(
         dtype=lambda dtype: dtype == pl.Date,
-        value=lambda x: isinstance(x, date),
+        # datetime is a subclass of date, while a date column rejects a datetime column
+        value=lambda x: isinstance(x, date) and not isinstance(x, datetime),
     ),
     timedelta: TypeChecker(
         dtype=lambda dtype: dtype == pl.Duration,

@@ -4,7 +4,6 @@ These guard the dtype-based fast paths: they must report the same rows, values
 and counts as a per-element check would.
 """
 
-from datetime import date, datetime
 from typing import Annotated, Any, Protocol
 
 import polars as pl
@@ -33,10 +32,6 @@ class UnionSchema(Protocol):
 
 class OptionalUnionSchema(Protocol):
     v: int | str | None
-
-
-class DateOrStrSchema(Protocol):
-    v: date | str
 
 
 @pytest.mark.parametrize(
@@ -138,9 +133,6 @@ def test_error_reports_exact_samples(
 @pytest.mark.parametrize(
     ("schema", "df"),
     [
-        pytest.param(
-            DateOrStrSchema, pl.DataFrame({"v": [datetime(2024, 1, 1)]}), id="date-union-datetime"
-        ),
         pytest.param(OptionalUnionSchema, pl.DataFrame({"v": [1, None, 3]}), id="optional-union"),
         # Without values, the dtype has to be one of a member's or pl.Null
         pytest.param(UnionSchema, pl.DataFrame({"v": pl.Series([], dtype=pl.Int64)}), id="empty"),

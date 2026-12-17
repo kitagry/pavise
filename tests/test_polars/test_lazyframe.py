@@ -526,12 +526,9 @@ UNIONS = [int | str, float | str, int | float, bool | str, date | str, datetime 
 @pytest.mark.parametrize("dtype", UNION_COLUMNS)
 @pytest.mark.parametrize("annotation", UNIONS, ids=str)
 def test_union_column_dtype_is_checked_on_creation_as_dataframe_checks_it(
-    annotation: Any, dtype: str, request: pytest.FixtureRequest
+    annotation: Any, dtype: str
 ):
     """A dtype DataFrame rejects is rejected when the LazyFrame is created, not on collect()"""
-    if annotation == date | str and dtype == "Datetime":
-        # DataFrame wrongly passes datetimes for a date member, which a date column rejects
-        request.applymarker(pytest.mark.xfail(reason="#262", strict=True))
 
     class Schema(Protocol):
         a: annotation  # pyright: ignore[reportInvalidTypeForm]

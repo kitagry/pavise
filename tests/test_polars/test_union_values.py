@@ -1,6 +1,7 @@
 """Tests that a union member accepts the values its type accepts on its own (polars)."""
 
 import re
+from datetime import date, datetime
 from typing import Protocol
 
 import polars as pl
@@ -65,4 +66,52 @@ def test_float_column_of_ints_lists_the_ints_as_samples():
     assert str(exc_info.value) == (
         "Column 'a': expected float, got Int64\n\n"
         "Sample invalid values (showing first 1 of 1):\n  Row 0: 1"
+    )
+
+
+class DateOrStr(Protocol):
+    a: date | str
+
+
+class DateOrDatetime(Protocol):
+    a: date | datetime
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pl.Series([datetime(2026, 1, 1, 12)]),
+        pl.Series([datetime(2026, 1, 1)]),
+        pl.Series([date(2026, 1, 1), datetime(2026, 1, 1, 12)], dtype=pl.Object),
+    ],
+)
+def test_union_rejects_datetimes_for_date_as_date_does_on_its_own(values: pl.Series):
+    with pytest.raises(ValidationError, match="^" + re.escape("Column 'a': expected date | str")):
+        DataFrame[DateOrStr](pl.DataFrame({"a": values}))
+
+
+@pytest.mark.parametrize(
+    ("schema", "values"),
+    [
+        (DateOrStr, pl.Series([date(2026, 1, 1)])),
+        (DateOrStr, pl.Series([date(2026, 1, 1), "x"], dtype=pl.Object)),
+        (DateOrDatetime, pl.Series([date(2026, 1, 1), datetime(2026, 1, 1, 12)], dtype=pl.Object)),
+    ],
+)
+def test_union_accepts_dates_for_date_and_datetimes_for_datetime(schema: type, values: pl.Series):
+    assert DataFrame[schema](pl.DataFrame({"a": values})).height == len(values)
+
+
+class Day(Protocol):
+    a: date
+
+
+def test_date_column_of_datetimes_lists_the_datetimes_as_samples():
+    with pytest.raises(ValidationError) as exc_info:
+        DataFrame[Day](pl.DataFrame({"a": [datetime(2026, 1, 1, 12)]}))
+
+    assert str(exc_info.value) == (
+        "Column 'a': expected date, got Datetime(time_unit='us', time_zone=None)\n\n"
+        "Sample invalid values (showing first 1 of 1):\n"
+        "  Row 0: datetime.datetime(2026, 1, 1, 12, 0)"
     )
