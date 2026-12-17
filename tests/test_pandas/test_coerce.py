@@ -1,7 +1,7 @@
 """Tests for DataFrame[Schema].coerce, which converts columns to the schema's types losslessly."""
 
 from datetime import datetime, timedelta
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Optional, Protocol
 
 import pandas as pd
 import pandas.testing as pdt
@@ -154,7 +154,7 @@ def test_coerce_keeps_ints_with_nulls_that_float_would_round(values: pd.Series) 
 
 def test_coerce_keeps_int_objects_that_float_would_round_for_an_annotated_dtype() -> None:
     class MaskedInts(Protocol):
-        a: pd.Int64Dtype()  # type: ignore[valid-type]
+        a: Optional[pd.Int64Dtype()]  # type: ignore[valid-type]  # noqa: UP045
 
     values = pd.Series([2**53 + 1, None], dtype=object)
 
@@ -167,7 +167,7 @@ def test_coerce_keeps_int_objects_that_float_would_round_for_an_annotated_dtype(
 
 def test_coerce_keeps_int_objects_with_nulls_beyond_int64_for_an_unsigned_dtype() -> None:
     class MaskedUInts(Protocol):
-        a: pd.UInt64Dtype()  # type: ignore[valid-type]
+        a: Optional[pd.UInt64Dtype()]  # type: ignore[valid-type]  # noqa: UP045
 
     values = pd.Series([2**64 - 1, None], dtype=object)
 
@@ -279,7 +279,7 @@ def test_coerce_converts_the_values_of_a_literal() -> None:
 
 def test_coerce_converts_to_an_annotated_masked_dtype() -> None:
     class NullableInts(Protocol):
-        a: pd.Int64Dtype()  # type: ignore[valid-type]
+        a: Optional[pd.Int64Dtype()]  # type: ignore[valid-type]  # noqa: UP045
 
     coerced = DataFrame[NullableInts].coerce(pd.DataFrame({"a": [1.0, None]}))
 
@@ -414,11 +414,11 @@ def test_coerce_leaves_a_column_of_another_instance_of_a_dtype_class() -> None:
 
 
 class StringClass(Protocol):
-    a: pd.StringDtype
+    a: Optional[pd.StringDtype]  # noqa: UP045
 
 
 class StringInstance(Protocol):
-    a: pd.StringDtype()  # type: ignore[valid-type]
+    a: Optional[pd.StringDtype()]  # type: ignore[valid-type]  # noqa: UP045
 
 
 @pytest.mark.parametrize("schema", [StringClass, StringInstance])

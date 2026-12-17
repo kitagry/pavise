@@ -606,3 +606,14 @@ def test_property_is_a_read_only_column():
     """A property is part of the Protocol for type checkers, so it is a column too"""
     with pytest.raises(ValidationError, match="score"):
         LazyFrame[ReadOnlyScore](pl.LazyFrame({"name": ["a"]})).collect()
+
+
+class Int64DtypeColumns(Protocol):
+    value: pl.Int64
+
+
+def test_non_optional_dtype_column_rejects_nulls_on_collect():
+    lf = LazyFrame[Int64DtypeColumns](pl.LazyFrame({"value": [1, None]}))
+
+    with pytest.raises(ValidationError, match="is non-optional but contains null"):
+        lf.collect()

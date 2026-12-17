@@ -393,9 +393,9 @@ Each value is given as the Python value of the column's dtype, such as ``int`` f
 Up to pavise 0.3.3, the pandas backend also called the function on nulls (unlike polars),
 and pandas 2 gave it the values of an ``Int64`` column with nulls as floats. A function that
 rejected nulls therefore made an ``Optional`` column fail with pandas; it no longer does.
-Nulls in a column that is not ``Optional`` still fail the null check. A column annotated
-with a dtype, such as ``pd.Int64Dtype`` or ``pl.Int64``, allows nulls on both backends, so
-its nulls are not given to the function either. The same goes for the pandas index: nulls in
+Nulls in a column that is not ``Optional`` still fail the null check, including a column
+annotated with a dtype such as ``pd.Int64Dtype`` or ``pl.Int64`` (up to pavise 0.5.1, such a
+column allowed nulls without ``Optional``). The same goes for the pandas index: nulls in
 an index that is not ``Optional`` fail the null check, and a ``Custom`` function on an
 ``Optional`` index is not given them.
 

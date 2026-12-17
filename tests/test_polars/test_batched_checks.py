@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Optional, Protocol
 
 import polars as pl
 import pytest
@@ -115,8 +115,8 @@ def test_dtype_annotation_reports_what_the_validator_alone_does(
 ) -> None:
     series = pl.Series("c", values, dtype=dtype)
     expected = _expected_error(series, validator)
-    # The class, which equals every instance
-    schema = _schema(Annotated[type(dtype), validator])
+    # The class, which equals every instance; Optional, as some values are null
+    schema = _schema(Optional[Annotated[type(dtype), validator]])  # noqa: UP045
 
     if expected is None:
         DataFrame[schema](series.to_frame())

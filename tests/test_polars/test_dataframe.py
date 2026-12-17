@@ -8,6 +8,7 @@ import pytest
 pytest.importorskip("polars")
 
 import polars as pl
+from polars.testing import assert_frame_equal
 
 from pavise.exceptions import ValidationError
 from pavise.polars import DataFrame
@@ -251,7 +252,7 @@ def test_dataframe_non_optional_rejects_all_null_column():
 
 class PolarsDtypeSchema(Protocol):
     category: pl.Categorical
-    value: pl.Int64
+    value: Optional[pl.Int64]
 
 
 def test_dataframe_polars_categorical_dtype():
@@ -831,3 +832,43 @@ class MethodSchema(Protocol):
 def test_protocol_method_is_rejected():
     with pytest.raises(ValidationError, match="member 'doubled' is a method"):
         DataFrame[MethodSchema](pl.DataFrame({"score": [1]}))
+
+
+class DtypeClassColumns(Protocol):
+    value: pl.Int64
+
+
+class DtypeInstanceColumns(Protocol):
+    value: pl.Int64()  # type: ignore[valid-type]
+
+
+class OptionalDtypeClassColumns(Protocol):
+    value: Optional[pl.Int64]
+
+
+class OptionalDtypeInstanceColumns(Protocol):
+    value: Optional[pl.Int64()]  # type: ignore[valid-type]  # noqa: UP045
+
+
+@pytest.mark.parametrize("schema", [DtypeClassColumns, DtypeInstanceColumns])
+def test_non_optional_dtype_column_rejects_nulls(schema: type):
+    """A dtype annotation says nothing about nulls, so Optional decides as for other columns"""
+    df = pl.DataFrame({"value": [1, None, 3]})
+
+    with pytest.raises(ValidationError, match="^Column 'value': is non-optional but contains null"):
+        DataFrame[schema](df)
+
+
+def test_non_optional_dtype_column_checks_the_dtype_before_nulls():
+    """As for other columns, and as LazyFrame, which checks the dtype first"""
+    df = pl.DataFrame({"value": ["a", None]})
+
+    with pytest.raises(ValidationError, match="^Column 'value': expected Int64, got String"):
+        DataFrame[DtypeClassColumns](df)
+
+
+@pytest.mark.parametrize("schema", [OptionalDtypeClassColumns, OptionalDtypeInstanceColumns])
+def test_optional_dtype_column_accepts_nulls(schema: type):
+    df = pl.DataFrame({"value": [1, None, 3]})
+
+    assert_frame_equal(DataFrame[schema](df), df)

@@ -81,11 +81,13 @@ You can use pandas extension dtypes directly:
 
 .. code-block:: python
 
+   from typing import Optional
+
    import pandas as pd
 
    class Schema(Protocol):
        category: pd.CategoricalDtype
-       nullable_int: pd.Int64Dtype
+       nullable_int: Optional[pd.Int64Dtype]
        string: pd.StringDtype
 
    df = pd.DataFrame({
@@ -95,7 +97,9 @@ You can use pandas extension dtypes directly:
    })
    validated_df = DataFrame[Schema](df)
 
-This gives you more control over the exact dtype used.
+This gives you more control over the exact dtype used. As for other columns, a column that may
+hold nulls (``pd.NA``, ``NaT``, ...) is declared ``Optional``, whatever its dtype can hold:
+``nullable_int: pd.Int64Dtype`` rejects ``[1, None]``.
 
 Dtype instances such as ``pd.ArrowDtype(pa.list_(pa.string()))`` can be written as well, which
 the column's dtype must equal. For list and struct columns, ``list[X]`` and nested ``Protocol``
@@ -231,12 +235,13 @@ Use the nullable ``Int64`` dtype instead:
    df = pd.DataFrame({"value": [1, 2, None]})  # dtype: float64
    DataFrame[Schema](df)  # ValidationError
 
-You can also use ``pd.Int64Dtype`` as the column type directly:
+You can also use ``pd.Int64Dtype`` as the column type directly, ``Optional`` when the column
+holds nulls:
 
 .. code-block:: python
 
    class Schema(Protocol):
-       value: pd.Int64Dtype
+       value: Optional[pd.Int64Dtype]
 
    df = pd.DataFrame({"value": pd.array([1, 2, None], dtype=pd.Int64Dtype())})
    validated_df = DataFrame[Schema](df)

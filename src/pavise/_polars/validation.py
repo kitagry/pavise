@@ -609,6 +609,10 @@ def _check_column_type(
                 column_name=col_name,
                 check="dtype",
             )
+        # After the dtype, as for other columns. A dtype says nothing about nulls, so Optional
+        # decides whether they are allowed.
+        if not is_optional and series.null_count() > 0:
+            raise _null_error(series, col_name)
         _apply_validators(series, validators, col_name, passed, errors)
         return
 
