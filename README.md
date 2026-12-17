@@ -102,7 +102,7 @@ Sample invalid values (showing first 2 of 2):
 | ✅ | **Runtime validation** | Check column types and values once at system boundaries, such as CSV files, databases and APIs |
 | 📏 | **Validators** | `Range`, `Ge` / `Gt` / `Le` / `Lt`, `Unique`, `In`, `Regex`, `MinLen` / `MaxLen` and `Custom`, attached with `typing.Annotated` |
 | 🔗 | **DataFrame-level checks** | `@dataframe_check` for rules across columns, such as `start_at < end_at`, and `@unique` for composite unique keys such as `(user_id, date)` |
-| 🔒 | **Strict mode** | `strict=True` rejects columns that are not in the schema, `strict="filter"` drops them |
+| 🔒 | **Strict mode** | `strict=True` rejects columns that are not in the schema |
 | 🧺 | **Every error at once** | `fail_fast=False` reports every failing column and check in one `ValidationErrorGroup` |
 | 🎲 | **Property-based testing** | Generate DataFrames that match a schema as a hypothesis strategy, 10,000 rows in milliseconds |
 | 🐼 | **pandas & polars** | The same schema works on both backends, including polars `LazyFrame` |
@@ -211,12 +211,6 @@ Pass `strict=True` to reject extra columns instead:
 ```python
 DataFrame[UserSchema](df, strict=True)
 # ValidationError: Strict mode: unexpected columns ['email']
-```
-
-or `strict="filter"` to drop them, keeping the schema's columns in its order (`pavise.columns(UserSchema)` gives their names):
-
-```python
-DataFrame[UserSchema](df, strict="filter")  # only the 'name' column
 ```
 
 ### Validators

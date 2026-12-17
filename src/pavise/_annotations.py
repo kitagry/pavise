@@ -463,17 +463,6 @@ def column_names(schema: type) -> tuple[str, ...]:
     return tuple(name for name in dataframe_columns(schema) if name != INDEX_COLUMN_NAME)
 
 
-# What the entry points take as ``strict``: reject other columns, ignore them, or drop them
-Strict = bool | Literal["filter"]
-
-
-def is_filter(strict: Strict) -> bool:
-    """Whether ``strict`` asks to drop the columns the schema does not have."""
-    if isinstance(strict, str) and strict != "filter":
-        raise ValueError(f"strict must be True, False or 'filter', got {strict!r}")
-    return strict == "filter"
-
-
 def dataframe_columns(schema: type) -> Mapping[str, SchemaColumn]:
     """The columns of a DataFrame schema, read once per schema."""
     try:

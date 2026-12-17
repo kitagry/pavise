@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from pavise._annotations import (
+    INDEX_COLUMN_NAME,
     SchemaColumn,
     dataframe_columns,
     literal_base_type,
@@ -17,7 +18,6 @@ from pavise._annotations import (
 from pavise._errors import ErrorCollector
 from pavise._pandas.nested import nested_dtype
 from pavise._pandas.validation import (
-    INDEX_COLUMN_NAME,
     NULLABLE_TYPE_TO_DTYPE,
     TYPE_CHECKERS,
     TYPE_TO_DTYPE,

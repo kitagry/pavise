@@ -47,51 +47,54 @@ Strict mode also rejects struct fields that the struct schema does not define (s
 Keeping Only the Schema's Columns
 ---------------------------------
 
-Pass ``strict="filter"`` to drop the columns the schema does not have instead of rejecting
-them. The result holds the schema's columns in the schema's order (inherited columns first),
-whatever their order in the input, and the input is not modified:
+Pavise does not drop columns, since that loses data. To keep only the schema's columns, select
+them before validating, with the names ``pavise.columns(schema)`` gives. It reads the schema
+as validation does: inherited columns first, read-only ``property`` columns and
+``NotRequiredColumn`` columns included, ``ClassVar`` members and the pandas index
+(``__index__``) left out. polars has no index and validates ``__index__`` as a column, so a
+polars schema that declares it must add the name back.
 
 .. code-block:: python
 
    import pandas as pd
-   from typing import Protocol
-   from pavise.pandas import DataFrame
+   import polars as pl
+   import polars.selectors as cs
+   from typing import ClassVar, Protocol
+
+   import pavise
+   from pavise.pandas import DataFrame as PandasDataFrame
+   from pavise.polars import DataFrame as PolarsDataFrame
 
    class UserSchema(Protocol):
        user_id: int
        name: str
-
-   raw = pd.DataFrame({"debug": [True], "name": ["Alice"], "user_id": [1]})
-   users = DataFrame[UserSchema](raw, strict="filter")
-   print(list(users.columns))  # ['user_id', 'name']
-
-``strict="filter"`` works the same with ``DataFrame[Schema].coerce``, which drops the columns
-before converting, and with ``pavise.polars.DataFrame``. A polars ``LazyFrame[Schema]`` adds the
-selection to its query without collecting it. Columns are taken by name, so a polars column
-named like a pattern (``"^a$"`` or ``"*"``) is taken as it is. A ``NotRequiredColumn`` column
-is kept when it is there, the pandas index is left as it is, and the fields of a struct column
-are not filtered. Missing columns and the other checks fail as usual.
-
-Column Names of a Schema
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-``pavise.columns(schema)`` gives the names of the schema's columns as validation reads them,
-in the order ``strict="filter"`` returns them: read-only ``property`` columns and
-``NotRequiredColumn`` columns are included, ``ClassVar`` members and the pandas index
-(``__index__``) are not:
-
-.. code-block:: python
-
-   from typing import ClassVar
-   from pavise import columns
-
-   class VersionedUser(UserSchema, Protocol):
        VERSION: ClassVar[int] = 1
 
-       @property
-       def age(self) -> int: ...
+   print(pavise.columns(UserSchema))  # ('user_id', 'name')
 
-   print(columns(VersionedUser))  # ('user_id', 'name', 'age')
+   raw = {"debug": [True], "name": ["Alice"], "user_id": [1]}
+
+   # pandas
+   users = PandasDataFrame[UserSchema](pd.DataFrame(raw)[list(pavise.columns(UserSchema))])
+
+   # polars (DataFrame and LazyFrame)
+   users_pl = PolarsDataFrame[UserSchema](
+       pl.DataFrame(raw).select(cs.by_name(*pavise.columns(UserSchema)))
+   )
+
+Both give the columns in the schema's order. With polars, select the columns with
+``polars.selectors.by_name`` rather than ``pl.col`` or plain strings in ``select``, which
+read a name like ``"^a$"`` as a regular expression and ``"*"`` as every column.
+``by_name`` itself reads ``"^...$"`` names as regular expressions before polars 1.38; on an
+older polars, a ``DataFrame`` takes such names as they are with
+``df[list(pavise.columns(Schema))]``.
+
+A ``NotRequiredColumn`` column may be missing, and selecting a missing name fails on both
+backends. Leave such names out first, as in
+``[c for c in pavise.columns(Schema) if c in present]`` with ``present = set(df.columns)``
+(``lf.collect_schema().names()`` for a ``LazyFrame``, whose ``columns`` warns that it resolves
+the schema). ``by_name(..., require_all=False)`` does the same, but keeps the frame's order
+instead of the schema's before polars 1.32.
 
 Use Cases
 ---------
