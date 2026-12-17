@@ -267,7 +267,8 @@ A ``Literal`` of values pavise has no dtype for, such as ``bytes`` or ``Enum`` m
 accepts a column of only nulls in any dtype.
 
 A required column of a single type passes only in a dtype of its type, even without rows,
-list and struct columns included: ``pl.DataFrame({"tags": []})`` gives ``tags`` the dtype
+list and struct columns and ``Literal`` columns of values of one type (such as
+``Literal[1, 2]``) included: ``pl.DataFrame({"tags": []})`` gives ``tags`` the dtype
 ``Null``, which fails a ``list[str]`` column as it fails an ``int`` one.
 ``DataFrame[Schema].coerce`` rebuilds such a column in the declared dtype.
 

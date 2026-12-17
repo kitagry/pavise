@@ -190,3 +190,49 @@ def test_nested_literal_of_a_supported_and_an_unsupported_type_names_both():
         ValidationError, match="^" + re.escape("Column 'a[]': expected str | bytes, got Int64")
     ):
         DataFrame[Schema](pl.DataFrame({"a": [[1]]}))
+
+
+class Codes(Protocol):
+    a: Literal[1, 2]
+
+
+class Letters(Protocol):
+    a: Literal["a", "b"]
+
+
+class CodeOrNone(Protocol):
+    a: Literal[1, 2, None]
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [(Codes, "expected int, got Null"), (Letters, "expected str, got Null")],
+)
+@pytest.mark.parametrize("rows", [0, 2])
+def test_required_literal_rejects_a_null_column_as_its_values_type_does(
+    schema: type, message: str, rows: int
+):
+    df = pl.DataFrame({"a": pl.Series([None] * rows, dtype=pl.Null)})
+    pattern = "^" + re.escape(f"Column 'a': {message}") + "$"
+
+    with pytest.raises(ValidationError, match=pattern):
+        DataFrame[schema](df)
+    with pytest.raises(ValidationError, match=pattern):
+        LazyFrame[schema](df.lazy()).collect()
+
+
+@pytest.mark.parametrize("schema", [OptionalOneOrTwo, CodeOrNone, XOrZero])
+def test_optional_or_mixed_literal_accepts_an_empty_null_column(schema: type):
+    df = pl.DataFrame({"a": pl.Series([], dtype=pl.Null)})
+
+    DataFrame[schema](df)
+    LazyFrame[schema](df.lazy()).collect()
+
+
+@pytest.mark.parametrize(("schema", "dtype"), [(Codes, pl.Int64), (Letters, pl.String)])
+def test_coerce_gives_an_empty_null_literal_column_its_values_dtype(
+    schema: type, dtype: pl.DataType
+):
+    df = DataFrame[schema].coerce(pl.DataFrame({"a": pl.Series([], dtype=pl.Null)}))
+
+    assert df.schema["a"] == dtype

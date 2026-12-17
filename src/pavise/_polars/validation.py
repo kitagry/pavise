@@ -188,7 +188,9 @@ def _build_batch_plan(
             if dtype != base_type:
                 continue
         elif get_origin(base_type) is Literal:
-            if not dtype_fits(dtype, literal_types(get_args(base_type))):
+            allowed_values = get_args(base_type)
+            required = not column.nullable and None not in allowed_values
+            if not literal_dtype_fits(dtype, allowed_values, required):
                 continue  # fails the type check
             is_in = is_in_expr(col, dtype, get_args(base_type))
             if is_in is not None:
@@ -444,9 +446,16 @@ def _check_lazyframe_column_type(
     elif get_origin(base_type) is Literal or isinstance(base_type, tuple):
         # As DataFrame[S] checks each value against the types rather than the dtype: a dtype of
         # one of them, or one that may hold values of several (Object), whose values are checked
-        # on collect(). Nulls in pl.Null are left to the null check on collect().
-        types = base_type if isinstance(base_type, tuple) else literal_types(get_args(base_type))
-        if types and not dtype_fits(col_dtype, types):
+        # on collect(). pl.Null passes unless the column is a required Literal of values of
+        # one type, as for a column of that type; its nulls are left to collect().
+        if isinstance(base_type, tuple):
+            types, fits = base_type, dtype_fits(col_dtype, base_type)
+        else:
+            allowed_values = get_args(base_type)
+            types = literal_types(allowed_values)
+            required = not column.nullable and None not in allowed_values
+            fits = literal_dtype_fits(col_dtype, allowed_values, required)
+        if types and not fits:
             raise ValidationError(
                 f"expected {type_names(types)}, got {col_dtype}",
                 column_name=col_name,
@@ -551,6 +560,18 @@ def all_null_fits(series: pl.Series, types: tuple[Any, ...]) -> bool:
     return dtype_fits(series.dtype, types)
 
 
+def literal_dtype_fits(dtype: pl.DataType, allowed_values: tuple[Any, ...], required: bool) -> bool:
+    """
+    Whether a Literal column in ``dtype`` may hold its values. A Literal of values of one type
+    is a column of that type, which takes pl.Null only when it is Optional, even without rows;
+    values of several types or of no dtype have none to rebuild the column in.
+    """
+    types = literal_types(allowed_values)
+    if required and dtype == pl.Null and len(types) == 1 and types[0] in TYPE_CHECKERS:
+        return False
+    return dtype_fits(dtype, types)
+
+
 def dtype_fits(dtype: pl.DataType, types: tuple[Any, ...]) -> bool:
     """
     Whether a column in ``dtype`` may hold one of ``types``: pl.Null, or the dtype of one of the
@@ -612,16 +633,19 @@ def _dtype_error(
     )
 
 
-def _check_literal_types(series: pl.Series, types: tuple[Any, ...], col_name: str) -> None:
+def _check_literal_types(
+    series: pl.Series, allowed_values: tuple[Any, ...], required: bool, col_name: str
+) -> None:
     """
-    Reject a Literal column in a dtype none of its values' ``types`` has, as a column of those
+    Reject a Literal column in a dtype none of its values' types has, as a column of those
     types (or their union) would be rejected, before its values are compared: 1.0 == 1 and
     True == 1 would let a Float64 or Boolean column pass Literal[1].
     """
+    types = literal_types(allowed_values)
     if not types or any(t not in TYPE_CHECKERS for t in types):
         # No dtype tells whether it holds such values (bytes, Enum members)
         return
-    if dtype_fits(series.dtype, types):
+    if literal_dtype_fits(series.dtype, allowed_values, required):
         if series.dtype == pl.Object:
             # Object holds values of any type, so each one is checked as a union checks them
             _check_union_values(series, types, col_name)
@@ -686,9 +710,11 @@ def _check_column_type(
 
     if get_origin(base_type) is Literal:
         allowed_values = get_args(base_type)
-        if not is_optional and None not in allowed_values and series.null_count() > 0:
+        required = not is_optional and None not in allowed_values
+        # Before the nulls, as for a column of the type of its values
+        _check_literal_types(series, allowed_values, required, col_name)
+        if required and series.null_count() > 0:
             raise _null_error(series, col_name)
-        _check_literal_types(series, literal_types(allowed_values), col_name)
         if (col_name, "literal") not in passed:
             # is_in propagates nulls, so nulls never count as invalid values here
             invalid_mask = ~is_in_values(series, allowed_values)

@@ -164,3 +164,56 @@ def test_nested_literal_of_a_supported_and_an_unsupported_type_names_both():
         ValidationError, match="^" + re.escape("Column 'a[]': expected str | bytes, got ")
     ):
         DataFrame[Schema](pd.DataFrame({"a": _list_column([[1]], pa.int64())}))
+
+
+class Codes(Protocol):
+    a: Literal[1, 2]
+
+
+class Letters(Protocol):
+    a: Literal["a", "b"]
+
+
+class CodeOrNone(Protocol):
+    a: Literal[1, 2, None]
+
+
+@pytest.mark.parametrize(
+    ("schema", "dtype", "message"),
+    [
+        (Codes, object, "expected int, got object"),
+        (Codes, float, "expected int, got float64"),
+        (Letters, float, "expected str, got float64"),
+    ],
+)
+def test_required_literal_rejects_an_empty_untyped_column_as_its_values_type_does(
+    schema: type, dtype: Any, message: str
+):
+    df = pd.DataFrame({"a": pd.Series([], dtype=dtype)})
+
+    with pytest.raises(ValidationError, match="^" + re.escape(f"Column 'a': {message}") + "$"):
+        DataFrame[schema](df)
+
+
+@pytest.mark.parametrize(
+    ("schema", "dtype"),
+    [
+        (Letters, object),  # object is the dtype of str
+        (OptionalOneOrTwo, object),
+        (OptionalOneOrTwo, float),
+        (CodeOrNone, object),
+        (CodeOrNone, float),
+        (XOrZero, object),
+    ],
+)
+def test_literal_accepts_an_empty_column_its_values_type_or_optional_accepts(
+    schema: type, dtype: Any
+):
+    DataFrame[schema](pd.DataFrame({"a": pd.Series([], dtype=dtype)}))
+
+
+@pytest.mark.parametrize("dtype", [object, float])
+def test_coerce_gives_an_empty_untyped_literal_column_its_values_dtype(dtype: Any):
+    df = DataFrame[Codes].coerce(pd.DataFrame({"a": pd.Series([], dtype=dtype)}))
+
+    assert df["a"].dtype == "int64"
