@@ -1,15 +1,19 @@
 """Open an issue for each test that failed in a run of the property-based testing workflow, or
 comment on the open issue that reports the same test.
 
-Usage: report_pbt_failure.py <junit xml> --environment NAME [--log FILE]
+Usage: report_pbt_failure.py <report dir>...
+
+Each report directory holds the environment's name in ``environment``, and ``junit.xml`` and
+``pytest.log`` when pytest ran.
 
 A failure is identified by its signature, the pytest node id of the test, so that a test that
 keeps failing adds comments to one issue rather than opening an issue every night. A run that
 left no failed test in the report (it timed out, crashed, or failed before pytest) is reported
 under its environment, with the end of the log.
 
-Run it for one environment at a time: it lists the open issues on each call, so the second
-environment comments on the issue that the first one opened for the same test.
+It reports every environment in one call and remembers the issues it opens, so a test that
+fails in several environments gets one issue and a comment for each other environment. Listing
+the issues again would not do: GitHub's listings show a new issue only some seconds later.
 
 DRY_RUN=1 prints the gh commands instead of running them.
 """
@@ -17,6 +21,7 @@ DRY_RUN=1 prints the gh commands instead of running them.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -24,7 +29,7 @@ import shlex
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +38,7 @@ LABEL = "pbt-failure"
 ASSIGNEE = "kitagry"
 # GitHub rejects bodies over 65,536 characters; the full output is in the run's artifact
 MAX_MESSAGE = 20_000
+ISSUE_URL = re.compile(r"/issues/(\d+)")
 REPRODUCE_FAILURE = re.compile(r"@reproduce_failure\([^)]*\)")
 
 
@@ -63,6 +69,13 @@ class Create:
 class Comment:
     number: int
     body: str
+
+
+@dataclass(frozen=True)
+class Report:
+    environment: str
+    failures: list[Failure]
+    log_tail: str
 
 
 def read_failures(junit_xml: str) -> list[Failure]:
@@ -187,17 +200,70 @@ def read_open_issues(pages: str) -> list[dict[str, Any]]:
     ]
 
 
+def report(
+    reports: Sequence[Report],
+    open_issues: list[dict[str, Any]],
+    *,
+    run_url: str,
+    post: Callable[[list[str]], str],
+) -> None:
+    """Post the failures of each environment in turn with ``post``, which runs a gh command and
+    returns its output. The issues it opens are added to ``open_issues``."""
+    for environment_report in reports:
+        # One failure at a time, so that a test in the report twice (it failed, then its
+        # teardown raised) comments on the issue its first entry opened
+        for batch in [[failure] for failure in environment_report.failures] or [[]]:
+            actions = plan(
+                batch,
+                open_issues,
+                run_url=run_url,
+                environment=environment_report.environment,
+                log_tail=environment_report.log_tail,
+            )
+            for action in actions:
+                if isinstance(action, Comment):
+                    post(["issue", "comment", str(action.number), "--body", action.body])
+                    continue
+                url = post(
+                    [
+                        "issue",
+                        "create",
+                        "--title",
+                        action.title,
+                        "--label",
+                        LABEL,
+                        "--assignee",
+                        ASSIGNEE,
+                        "--body",
+                        action.body,
+                    ]
+                )
+                # gh issue create prints the URL of the new issue. Without it, the next
+                # environments open their own issue rather than not being reported.
+                created = ISSUE_URL.search(url)
+                if created is not None:
+                    open_issues.append({"number": int(created.group(1)), "body": action.body})
+
+
+def read_report(directory: Path) -> Report:
+    junit = directory / "junit.xml"
+    log = directory / "pytest.log"
+    log_tail = ""
+    if log.exists():
+        log_tail = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
+    return Report(
+        (directory / "environment").read_text().strip(),
+        read_failures(junit.read_text()) if junit.exists() else [],
+        log_tail,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("junit", type=Path)
-    parser.add_argument("--environment", required=True)
-    parser.add_argument("--log", type=Path)
+    parser.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args(argv)
 
-    failures = read_failures(args.junit.read_text()) if args.junit.exists() else []
-    log_tail = ""
-    if args.log is not None and args.log.exists():
-        log_tail = "\n".join(args.log.read_text(errors="replace").splitlines()[-30:])
+    reports = [read_report(directory) for directory in args.reports]
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     repository = os.environ.get("GITHUB_REPOSITORY", "kitagry/pavise")
     run_url = (
@@ -205,57 +271,46 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"/attempts/{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
     )
 
-    dry_run = os.environ.get("DRY_RUN") == "1"
-    if dry_run:
+    if os.environ.get("DRY_RUN") == "1":
         issues = json.loads(os.environ.get("DRY_RUN_OPEN_ISSUES", "[]"))
-    else:
-        # Fails when the label exists, which is fine
-        _gh(
-            [
-                "label",
-                "create",
-                LABEL,
-                "--color",
-                "B60205",
-                "--description",
-                "Found by the scheduled property-based tests",
-            ],
-            check=False,
-        )
-        # The REST listing rather than gh issue list, which searches: the search index lags,
-        # so an issue that the previous environment opened seconds ago would be missed
-        listed = _gh(
-            [
-                "api",
-                "--paginate",
-                "--slurp",
-                f"repos/{{owner}}/{{repo}}/issues?labels={LABEL}&state=open&per_page=100",
-            ]
-        )
-        issues = read_open_issues(listed)
+        # Numbers past the given issues, so that a comment on a new issue is told apart
+        opened = itertools.count(max((issue["number"] for issue in issues), default=0) + 1)
 
-    for action in plan(
-        failures, issues, run_url=run_url, environment=args.environment, log_tail=log_tail
-    ):
-        if isinstance(action, Create):
-            command = [
-                "issue",
-                "create",
-                "--title",
-                action.title,
-                "--label",
-                LABEL,
-                "--assignee",
-                ASSIGNEE,
-                "--body",
-                action.body,
-            ]
-        else:
-            command = ["issue", "comment", str(action.number), "--body", action.body]
-        if dry_run:
+        def post(command: list[str]) -> str:
             print(shlex.join(["gh", *command]))
-        else:
-            _gh(command)
+            return (
+                f"https://github.com/{repository}/issues/{next(opened)}"
+                if command[1] == "create"
+                else ""
+            )
+
+        report(reports, issues, run_url=run_url, post=post)
+        return
+
+    # Fails when the label exists, which is fine
+    _gh(
+        [
+            "label",
+            "create",
+            LABEL,
+            "--color",
+            "B60205",
+            "--description",
+            "Found by the scheduled property-based tests",
+        ],
+        check=False,
+    )
+    # The open issues from earlier runs; the REST listing rather than gh issue list, which
+    # goes through the search index
+    listed = _gh(
+        [
+            "api",
+            "--paginate",
+            "--slurp",
+            f"repos/{{owner}}/{{repo}}/issues?labels={LABEL}&state=open&per_page=100",
+        ]
+    )
+    report(reports, read_open_issues(listed), run_url=run_url, post=_gh)
 
 
 def _gh(args: list[str], check: bool = True) -> str:
