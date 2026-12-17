@@ -12,6 +12,7 @@ from typing import (
 
 import pandas as pd
 
+from pavise._annotations import Strict, column_names, is_filter
 from pavise._errors import ErrorCollector, dtype_class_error, hiding_values
 from pavise._pandas.coerce import coerce_dataframe
 from pavise._pandas.validation import (
@@ -57,6 +58,13 @@ def _get_dtype_for_type(
     return TYPE_TO_DTYPE.get(base_type, "object")
 
 
+def _schema_columns(df: pd.DataFrame, schema: type) -> pd.DataFrame:
+    """The columns of ``df`` that ``schema`` has, in the schema's order."""
+    keep = [name for name in column_names(schema) if name in df.columns]
+    # Selecting copies every column on pandas without copy-on-write
+    return df if keep == list(df.columns) else df.loc[:, keep]
+
+
 class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
     """
     Type-parameterized DataFrame with runtime validation for pandas.
@@ -90,7 +98,7 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         cls,
         data: Any = None,
         *args: Any,
-        strict: bool = False,
+        strict: Strict = False,
         fail_fast: bool = True,
         **kwargs: Any,
     ):
@@ -101,7 +109,7 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         self,
         data: Any = None,
         *args: Any,
-        strict: bool = False,
+        strict: Strict = False,
         fail_fast: bool = True,
         **kwargs: Any,
     ) -> None:
@@ -111,7 +119,8 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
         Args:
             data: Data to create DataFrame from
             *args: Additional arguments passed to pd.DataFrame
-            strict: If True, raise error on extra columns not in schema
+            strict: If True, raise error on extra columns not in schema. If "filter", drop
+                them and order the columns as the schema does
             fail_fast: If False, check everything and raise every error together
             **kwargs: Additional keyword arguments passed to pd.DataFrame
 
@@ -119,17 +128,20 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
             ValidationError: If validation fails
             ValidationErrorGroup: With every error, if validation fails and fail_fast is False
         """
+        if is_filter(strict) and self._schema is not None:
+            data = _schema_columns(pd.DataFrame(data, *args, **kwargs), self._schema)
+            args, kwargs, strict = (), {}, False
         pd.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
             with hiding_values(self._schema, INDEX_COLUMN_NAME):
-                validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
+                validate_dataframe(self, self._schema, bool(strict), ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
         return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
 
     @classmethod
-    def coerce(cls, data: pd.DataFrame, *, strict: bool = False, fail_fast: bool = True) -> Self:
+    def coerce(cls, data: pd.DataFrame, *, strict: Strict = False, fail_fast: bool = True) -> Self:
         """
         Convert the columns to the schema's types, then validate the result.
 
@@ -139,13 +151,16 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
 
         Args:
             data: DataFrame to convert and validate
-            strict: If True, raise error on extra columns not in schema
+            strict: If True, raise error on extra columns not in schema. If "filter", drop
+                them before converting and order the columns as the schema does
             fail_fast: If False, convert and check everything and raise every error together
 
         Raises:
             ValidationError: If a conversion would change a value, or validation fails
             ValidationErrorGroup: With every error, if either fails and fail_fast is False
         """
+        if is_filter(strict) and cls._schema is not None:
+            data, strict = _schema_columns(data, cls._schema), False
         if cls._schema is not None:
             errors = ErrorCollector(fail_fast)
             with hiding_values(cls._schema, INDEX_COLUMN_NAME):
@@ -153,7 +168,7 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
                 if errors.errors:
                     # Raises with the errors of the other columns too, leaving out the columns
                     # that failed to convert, which would only fail the type check again
-                    validate_dataframe(data, cls._schema, strict, errors)
+                    validate_dataframe(data, cls._schema, bool(strict), errors)
         return cls(data, strict=strict, fail_fast=fail_fast)
 
     @classmethod

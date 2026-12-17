@@ -1,5 +1,6 @@
 """Polars backend for type-parameterized DataFrame with Protocol-based schema validation."""
 
+import itertools
 from collections.abc import Awaitable, Callable, Generator, Iterable
 from functools import partial
 from typing import Any, Generic, Literal, Self, TypeVar, overload
@@ -11,12 +12,13 @@ except ImportError:
 
 from polars.lazyframe.in_process import InProcessQuery as PolarsInProcessQuery
 
-from pavise._annotations import dataframe_columns, parse_annotation
+from pavise._annotations import Strict, dataframe_columns, is_filter, parse_annotation
 from pavise._errors import ErrorCollector, hiding_values
 from pavise._polars.coerce import coerce_dataframe
 from pavise._polars.dtypes import dtype_for_type
 from pavise._polars.nested import nested_dtype
 from pavise._polars.validation import validate_dataframe, validate_lazyframe_schema
+from pavise._polars.validator_impl import is_pattern
 from pavise._subscript import once_per_schema, reduce_by_schema
 from pavise.types import NotRequiredColumn
 
@@ -52,6 +54,26 @@ def _build_empty_columns(schema: type) -> dict[str, pl.Series]:
     return columns
 
 
+FrameT = TypeVar("FrameT", pl.DataFrame, pl.LazyFrame)
+
+
+def _schema_columns(frame: FrameT, schema: type) -> FrameT:
+    """The columns of ``frame`` that ``schema`` has, in the schema's order."""
+    taken = set(frame.collect_schema().names())
+    # polars has no index, so a schema's "__index__" is a column like any other
+    keep = [name for name in dataframe_columns(schema) if name in taken]
+    # pl.col reads a name like "^a$" or "*" as a pattern (and so does pl.nth on polars 1.0),
+    # so such columns are selected under a temporary name
+    temporary: dict[str, str] = {}
+    for name in filter(is_pattern, keep):
+        temporary[name] = next(t for i in itertools.count() if (t := f"__pavise_{i}") not in taken)
+        taken.add(temporary[name])
+    if not temporary:
+        return frame.select([pl.col(n) for n in keep])
+    selected = frame.rename(temporary).select([pl.col(temporary.get(n, n)) for n in keep])
+    return selected.rename({t: name for name, t in temporary.items()})
+
+
 class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
     """
     Type-parameterized DataFrame with runtime validation for Polars.
@@ -82,7 +104,12 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         return TypedDataFrame
 
     def __init__(
-        self, data: Any, *args: Any, strict: bool = False, fail_fast: bool = True, **kwargs: Any
+        self,
+        data: Any,
+        *args: Any,
+        strict: Strict = False,
+        fail_fast: bool = True,
+        **kwargs: Any,
     ):
         """
         Initialize DataFrame with optional schema validation.
@@ -90,7 +117,8 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
         Args:
             data: Data to create DataFrame from (pl.DataFrame or dict/list)
             *args: Additional arguments passed to pl.DataFrame
-            strict: If True, raise error on extra columns not in schema
+            strict: If True, raise error on extra columns not in schema. If "filter", drop
+                them and order the columns as the schema does
             fail_fast: If False, check everything and raise every error together
             **kwargs: Additional keyword arguments passed to pl.DataFrame
 
@@ -98,17 +126,20 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
             ValidationError: If validation fails
             ValidationErrorGroup: With every error, if validation fails and fail_fast is False
         """
+        if is_filter(strict) and self._schema is not None:
+            data = _schema_columns(pl.DataFrame(data, *args, **kwargs), self._schema)
+            args, kwargs, strict = (), {}, False
         pl.DataFrame.__init__(self, data, *args, **kwargs)
         if self._schema is not None:
             with hiding_values(self._schema):
-                validate_dataframe(self, self._schema, strict, ErrorCollector(fail_fast))
+                validate_dataframe(self, self._schema, bool(strict), ErrorCollector(fail_fast))
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a DataFrame[Schema] instance as DataFrame and the schema."""
         return reduce_by_schema(self, DataFrame, super().__reduce_ex__(protocol))
 
     @classmethod
-    def coerce(cls, data: pl.DataFrame, *, strict: bool = False, fail_fast: bool = True) -> Self:
+    def coerce(cls, data: pl.DataFrame, *, strict: Strict = False, fail_fast: bool = True) -> Self:
         """
         Convert the columns to the schema's types, then validate the result.
 
@@ -118,13 +149,16 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
 
         Args:
             data: DataFrame to convert and validate
-            strict: If True, raise error on extra columns not in schema
+            strict: If True, raise error on extra columns not in schema. If "filter", drop
+                them before converting and order the columns as the schema does
             fail_fast: If False, convert and check everything and raise every error together
 
         Raises:
             ValidationError: If a conversion would change a value, or validation fails
             ValidationErrorGroup: With every error, if either fails and fail_fast is False
         """
+        if is_filter(strict) and cls._schema is not None:
+            data, strict = _schema_columns(data, cls._schema), False
         if cls._schema is not None:
             errors = ErrorCollector(fail_fast)
             with hiding_values(cls._schema):
@@ -132,7 +166,7 @@ class DataFrame(pl.DataFrame, Generic[SchemaT_co]):
                 if errors.errors:
                     # Raises with the errors of the other columns too, leaving out the columns
                     # that failed to convert, which would only fail the type check again
-                    validate_dataframe(data, cls._schema, strict, errors)
+                    validate_dataframe(data, cls._schema, bool(strict), errors)
         return cls(data, strict=strict, fail_fast=fail_fast)
 
     @classmethod
@@ -272,13 +306,14 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
 
         return TypedLazyFrame
 
-    def __init__(self, data: pl.LazyFrame, strict: bool = False, fail_fast: bool = True):
+    def __init__(self, data: pl.LazyFrame, strict: Strict = False, fail_fast: bool = True):
         """
         Initialize LazyFrame with schema validation.
 
         Args:
             data: Polars LazyFrame to wrap
-            strict: If True, raise error on extra columns not in schema
+            strict: If True, raise error on extra columns not in schema. If "filter", add a
+                selection of the schema's columns, in its order, to the query
             fail_fast: If False, check everything and raise every error together, both
                 here and when the LazyFrame is collected
 
@@ -286,11 +321,15 @@ class LazyFrame(pl.LazyFrame, Generic[SchemaT_co]):
             ValidationError: If the columns or their types do not match the schema
             ValidationErrorGroup: With every error, if validation fails and fail_fast is False
         """
+        if is_filter(strict) and self._schema is not None:
+            data, strict = _schema_columns(data, self._schema), False
         self._ldf = data._ldf
         self._fail_fast = fail_fast
         if self._schema is not None:
             with hiding_values(self._schema):
-                validate_lazyframe_schema(self, self._schema, strict, ErrorCollector(fail_fast))
+                validate_lazyframe_schema(
+                    self, self._schema, bool(strict), ErrorCollector(fail_fast)
+                )
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         """Pickle a LazyFrame[Schema] instance as LazyFrame and the schema."""

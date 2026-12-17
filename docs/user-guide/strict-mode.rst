@@ -44,6 +44,55 @@ Strict mode also rejects struct fields that the struct schema does not define (s
 
    ValidationError: Column 'address': Strict mode: unexpected struct fields ['country']
 
+Keeping Only the Schema's Columns
+---------------------------------
+
+Pass ``strict="filter"`` to drop the columns the schema does not have instead of rejecting
+them. The result holds the schema's columns in the schema's order (inherited columns first),
+whatever their order in the input, and the input is not modified:
+
+.. code-block:: python
+
+   import pandas as pd
+   from typing import Protocol
+   from pavise.pandas import DataFrame
+
+   class UserSchema(Protocol):
+       user_id: int
+       name: str
+
+   raw = pd.DataFrame({"debug": [True], "name": ["Alice"], "user_id": [1]})
+   users = DataFrame[UserSchema](raw, strict="filter")
+   print(list(users.columns))  # ['user_id', 'name']
+
+``strict="filter"`` works the same with ``DataFrame[Schema].coerce``, which drops the columns
+before converting, and with ``pavise.polars.DataFrame``. A polars ``LazyFrame[Schema]`` adds the
+selection to its query without collecting it. Columns are taken by name, so a polars column
+named like a pattern (``"^a$"`` or ``"*"``) is taken as it is. A ``NotRequiredColumn`` column
+is kept when it is there, the pandas index is left as it is, and the fields of a struct column
+are not filtered. Missing columns and the other checks fail as usual.
+
+Column Names of a Schema
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``pavise.columns(schema)`` gives the names of the schema's columns as validation reads them,
+in the order ``strict="filter"`` returns them: read-only ``property`` columns and
+``NotRequiredColumn`` columns are included, ``ClassVar`` members and the pandas index
+(``__index__``) are not:
+
+.. code-block:: python
+
+   from typing import ClassVar
+   from pavise import columns
+
+   class VersionedUser(UserSchema, Protocol):
+       VERSION: ClassVar[int] = 1
+
+       @property
+       def age(self) -> int: ...
+
+   print(columns(VersionedUser))  # ('user_id', 'name', 'age')
+
 Use Cases
 ---------
 
