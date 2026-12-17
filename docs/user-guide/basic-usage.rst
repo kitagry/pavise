@@ -548,7 +548,33 @@ converting it back gives the same values, so ``1.5`` is not turned into ``1``:
   one still fails validation for its nulls.
 * Columns that already have the schema's type, union columns holding values, List and
   Struct columns holding values, and the index are left as they are. The given DataFrame is not modified.
+* A ``Literal`` column holding values of several types, such as ``Literal["a", 0]``, is left
+  as it is too, like a union, since there is no single type to convert it to (see the
+  example below).
 * ``coerce`` takes ``strict=`` like the constructor.
+
+A ``Literal`` of values of one type is converted to that type, but a column of floats is not
+turned into ints for ``Literal["a", 0]``, so it fails validation as before:
+
+.. example-raises: ValidationError
+
+.. code-block:: python
+
+   from typing import Literal
+
+   class Code(Protocol):
+       code: Literal["a", 0]
+
+   DataFrame[Code].coerce(pd.DataFrame({"code": [0.0]}))
+
+.. example-output
+
+.. code-block:: text
+
+   ValidationError: Column 'code': expected str | int, got float64
+
+   Sample invalid values (showing first 1 of 1):
+     Row 0: 0.0
 
 ``pavise.polars.DataFrame`` has the same method. ``LazyFrame`` has none; collect it
 first, see :ref:`polars-lazyframe-coerce`.
