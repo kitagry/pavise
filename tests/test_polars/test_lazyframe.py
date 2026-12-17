@@ -19,7 +19,7 @@ from polars.testing import assert_frame_equal
 
 from pavise.exceptions import ValidationError
 from pavise.polars import DataFrame, InProcessQuery, LazyFrame
-from pavise.validators import Range
+from pavise.validators import Ge, Range
 
 
 class SimpleSchema(Protocol):
@@ -553,6 +553,42 @@ def test_union_column_of_several_types_passes_in_object_and_is_checked_on_collec
 
     with pytest.raises(ValidationError, match="expected int \\| str"):
         lf.collect()
+
+
+BOUND_COLUMNS = {
+    "Int64": pl.Series([1]),
+    "Boolean": pl.Series([True]),
+    "String": pl.Series(["x"]),
+    "List": pl.Series([[1]]),
+    "Null": pl.Series([], dtype=pl.Null),
+}
+# Literal columns are left out: DataFrame checks their values rather than the dtype (#250)
+BOUNDED = [
+    Annotated[int, Ge(0)],
+    Annotated[int | None, Ge(0)],
+    Annotated[int | float, Ge(0)],
+    Annotated[pl.Int64, Ge(0)],
+    Annotated[str, Range(0, 1)],
+]
+
+
+@pytest.mark.parametrize("dtype", BOUND_COLUMNS)
+@pytest.mark.parametrize("annotation", BOUNDED, ids=str)
+def test_dtype_is_checked_before_the_bounds_as_dataframe_does(annotation: Any, dtype: str):
+    """A column of another type reports its dtype rather than that a bound cannot order it"""
+
+    class Schema(Protocol):
+        a: annotation  # pyright: ignore[reportInvalidTypeForm]
+
+    df = pl.DataFrame({"a": BOUND_COLUMNS[dtype]})
+    try:
+        DataFrame[Schema](df)
+    except ValidationError as error:
+        first_line = str(error).partition("\n")[0]
+        with pytest.raises(ValidationError, match=f"^{re.escape(first_line)}$"):
+            LazyFrame[Schema](df.lazy())
+    else:
+        LazyFrame[Schema](df.lazy())
 
 
 class IntOrStr(Protocol):
