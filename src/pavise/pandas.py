@@ -12,10 +12,10 @@ from typing import (
 
 import pandas as pd
 
+from pavise._annotations import INDEX_COLUMN_NAME
 from pavise._errors import ErrorCollector, dtype_class_error, hiding_values
 from pavise._pandas.coerce import coerce_dataframe
 from pavise._pandas.validation import (
-    INDEX_COLUMN_NAME,
     INDEX_LABEL,
     index_level_label,
     validate_dataframe,

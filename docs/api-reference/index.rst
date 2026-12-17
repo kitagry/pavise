@@ -6,6 +6,7 @@ This section contains the complete API documentation for Pavise, automatically g
 .. toctree::
    :maxdepth: 2
 
+   pavise
    pandas
    polars
    types

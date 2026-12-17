@@ -454,6 +454,15 @@ _DATAFRAME_COLUMNS: weakref.WeakKeyDictionary[type, Mapping[str, SchemaColumn]] 
 _NESTED_FIELDS: weakref.WeakKeyDictionary[type, dict[str, Field]] = weakref.WeakKeyDictionary()
 
 
+# The member that declares the index of a pandas DataFrame, which is no column
+INDEX_COLUMN_NAME = "__index__"
+
+
+def column_names(schema: type) -> tuple[str, ...]:
+    """The names of the columns of a DataFrame schema, without the index."""
+    return tuple(name for name in dataframe_columns(schema) if name != INDEX_COLUMN_NAME)
+
+
 def dataframe_columns(schema: type) -> Mapping[str, SchemaColumn]:
     """The columns of a DataFrame schema, read once per schema."""
     try:

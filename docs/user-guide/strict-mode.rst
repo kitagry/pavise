@@ -44,6 +44,58 @@ Strict mode also rejects struct fields that the struct schema does not define (s
 
    ValidationError: Column 'address': Strict mode: unexpected struct fields ['country']
 
+Keeping Only the Schema's Columns
+---------------------------------
+
+Pavise does not drop columns, since that loses data. To keep only the schema's columns, select
+them before validating, with the names ``pavise.columns(schema)`` gives. It reads the schema
+as validation does: inherited columns first, read-only ``property`` columns and
+``NotRequiredColumn`` columns included, ``ClassVar`` members and the pandas index
+(``__index__``) left out. polars has no index and validates ``__index__`` as a column, so a
+polars schema that declares it must add the name back.
+
+.. code-block:: python
+
+   import pandas as pd
+   import polars as pl
+   import polars.selectors as cs
+   from typing import ClassVar, Protocol
+
+   import pavise
+   from pavise.pandas import DataFrame as PandasDataFrame
+   from pavise.polars import DataFrame as PolarsDataFrame
+
+   class UserSchema(Protocol):
+       user_id: int
+       name: str
+       VERSION: ClassVar[int] = 1
+
+   print(pavise.columns(UserSchema))  # ('user_id', 'name')
+
+   raw = {"debug": [True], "name": ["Alice"], "user_id": [1]}
+
+   # pandas
+   users = PandasDataFrame[UserSchema](pd.DataFrame(raw)[list(pavise.columns(UserSchema))])
+
+   # polars (DataFrame and LazyFrame)
+   users_pl = PolarsDataFrame[UserSchema](
+       pl.DataFrame(raw).select(cs.by_name(*pavise.columns(UserSchema)))
+   )
+
+Both give the columns in the schema's order. With polars, select the columns with
+``polars.selectors.by_name`` rather than ``pl.col`` or plain strings in ``select``, which
+read a name like ``"^a$"`` as a regular expression and ``"*"`` as every column.
+``by_name`` itself reads ``"^...$"`` names as regular expressions before polars 1.38; on an
+older polars, a ``DataFrame`` takes such names as they are with
+``df[list(pavise.columns(Schema))]``.
+
+A ``NotRequiredColumn`` column may be missing, and selecting a missing name fails on both
+backends. Leave such names out first, as in
+``[c for c in pavise.columns(Schema) if c in present]`` with ``present = set(df.columns)``
+(``lf.collect_schema().names()`` for a ``LazyFrame``, whose ``columns`` warns that it resolves
+the schema). ``by_name(..., require_all=False)`` does the same, but keeps the frame's order
+instead of the schema's before polars 1.32.
+
 Use Cases
 ---------
 

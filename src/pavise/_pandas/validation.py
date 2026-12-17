@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from pavise._annotations import (
+    INDEX_COLUMN_NAME,
     SchemaColumn,
     dataframe_columns,
     literal_types,
@@ -39,8 +40,6 @@ from pavise._pandas.validator_impl import (
 from pavise.checks import DataFrameCheck, UniqueCheck, check_key_columns, get_dataframe_checks
 from pavise.exceptions import ValidationError
 
-# Special column name for index validation
-INDEX_COLUMN_NAME = "__index__"
 # How messages name the index, which the backend-independent errors cannot tell from a column
 INDEX_LABEL = "Index"
 

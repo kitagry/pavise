@@ -35,7 +35,7 @@ from typing import (
 
 import typing_extensions
 
-from pavise._annotations import own_annotation_names, own_properties
+from pavise._annotations import INDEX_COLUMN_NAME, own_annotation_names, own_properties
 
 T = TypeVar("T", bound=type)
 
@@ -232,7 +232,7 @@ class _MarkerRegistry(Generic[ItemT]):
 
 
 def _parse_unique_keys(schema: type, marker: Any) -> tuple[tuple[str, ...], ...]:
-    schema_columns = [c for c in _annotated_names(schema) if c != "__index__"]
+    schema_columns = [c for c in _annotated_names(schema) if c != INDEX_COLUMN_NAME]
     keys = []
     for key in _union_members(get_args(marker)[0]):
         if get_origin(key) is not Key:
@@ -361,7 +361,7 @@ def unique(*columns: str) -> Callable[[T], T]:
     check = UniqueCheck(columns=columns)
 
     def decorator(schema: T) -> T:
-        schema_columns = set(_annotated_names(schema)) - {"__index__"}
+        schema_columns = set(_annotated_names(schema)) - {INDEX_COLUMN_NAME}
         for column in columns:
             if column not in schema_columns:
                 raise ValueError(f"unique: column {column!r} is not in schema {schema.__name__}")
