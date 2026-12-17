@@ -177,6 +177,16 @@ def _cut(message: str) -> str:
     )
 
 
+def read_open_issues(pages: str) -> list[dict[str, Any]]:
+    """The issues, without pull requests, from the pages of the REST listing of issues."""
+    return [
+        {"number": item["number"], "body": item["body"] or ""}
+        for page in json.loads(pages)
+        for item in page
+        if "pull_request" not in item
+    ]
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("junit", type=Path)
@@ -197,7 +207,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     dry_run = os.environ.get("DRY_RUN") == "1"
     if dry_run:
-        open_issues = json.loads(os.environ.get("DRY_RUN_OPEN_ISSUES", "[]"))
+        issues = json.loads(os.environ.get("DRY_RUN_OPEN_ISSUES", "[]"))
     else:
         # Fails when the label exists, which is fine
         _gh(
@@ -212,24 +222,20 @@ def main(argv: Sequence[str] | None = None) -> None:
             ],
             check=False,
         )
+        # The REST listing rather than gh issue list, which searches: the search index lags,
+        # so an issue that the previous environment opened seconds ago would be missed
         listed = _gh(
             [
-                "issue",
-                "list",
-                "--label",
-                LABEL,
-                "--state",
-                "open",
-                "--limit",
-                "100",
-                "--json",
-                "number,body",
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{{owner}}/{{repo}}/issues?labels={LABEL}&state=open&per_page=100",
             ]
         )
-        open_issues = json.loads(listed)
+        issues = read_open_issues(listed)
 
     for action in plan(
-        failures, open_issues, run_url=run_url, environment=args.environment, log_tail=log_tail
+        failures, issues, run_url=run_url, environment=args.environment, log_tail=log_tail
     ):
         if isinstance(action, Create):
             command = [

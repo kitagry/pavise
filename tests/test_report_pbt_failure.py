@@ -121,3 +121,16 @@ def test_plan_cuts_a_long_message_to_fit_an_issue():
 
     assert len(action.body) < 65_536
     assert "@reproduce_failure('6.173.2', b'AEEK')" in action.body
+
+
+def test_read_open_issues_reads_every_page_of_the_rest_listing_without_pull_requests():
+    pages = """[
+      [{"number": 7, "body": "first"}, {"number": 8, "body": null}],
+      [{"number": 9, "body": "pr", "pull_request": {"url": "x"}}, {"number": 10, "body": "last"}]
+    ]"""
+
+    assert report_pbt_failure.read_open_issues(pages) == [
+        {"number": 7, "body": "first"},
+        {"number": 8, "body": ""},
+        {"number": 10, "body": "last"},
+    ]
