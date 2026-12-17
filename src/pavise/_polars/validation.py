@@ -187,6 +187,8 @@ def _build_batch_plan(
             if dtype != base_type:
                 continue
         elif get_origin(base_type) is Literal:
+            if not dtype_fits(dtype, literal_types(get_args(base_type))):
+                continue  # fails the type check
             is_in = is_in_expr(col, dtype, get_args(base_type))
             if is_in is not None:
                 plan.append(((col_name, "literal"), ~(~is_in).fill_null(False).any()))
@@ -583,6 +585,61 @@ def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: s
         )
 
 
+def _check_union_values(series: pl.Series, types: tuple[Any, ...], col_name: str) -> None:
+    """Reject values none of ``types`` holds, and a column of only nulls in a dtype none of
+    them has."""
+    _check_all_null_dtype(series, types, col_name)
+    invalid_mask = _union_invalid_mask(series, types)
+    if invalid_mask.any():
+        raise _dtype_error(series, types, col_name, invalid_mask)
+
+
+def _union_invalid_mask(series: pl.Series, types: tuple[Any, ...]) -> pl.Series:
+    return _invalid_value_mask(
+        series, lambda value: any(TYPE_CHECKERS[t].value(value) for t in types), null_valid=True
+    )
+
+
+def _dtype_error(
+    series: pl.Series, types: tuple[Any, ...], col_name: str, invalid_mask: pl.Series
+) -> ValidationError:
+    samples, total_invalid = get_invalid_samples(series, invalid_mask)
+    return ValidationError.new_with_samples(
+        col_name,
+        f"expected {_type_names(types)}, got {series.dtype}",
+        samples,
+        total_invalid,
+        repr,
+        check="dtype",
+        failures=invalid_values(series, invalid_mask),
+    )
+
+
+def _check_literal_types(series: pl.Series, types: tuple[Any, ...], col_name: str) -> None:
+    """
+    Reject a Literal column in a dtype none of its values' ``types`` has, as a column of those
+    types (or their union) would be rejected, before its values are compared: 1.0 == 1 and
+    True == 1 would let a Float64 or Boolean column pass Literal[1].
+    """
+    if not types or any(t not in TYPE_CHECKERS for t in types):
+        # No dtype tells whether it holds such values (bytes, Enum members)
+        return
+    if dtype_fits(series.dtype, types):
+        if series.dtype == pl.Object:
+            # Object holds values of any type, so each one is checked as a union checks them
+            _check_union_values(series, types, col_name)
+        return
+    if is_all_null(series):
+        raise ValidationError(
+            f"expected {_type_names(types)}, got {series.dtype}",
+            column_name=col_name,
+            check="dtype",
+        )
+    # Rejected even if each value is of the types (ints in Object), as LazyFrame rejects the
+    # dtype; the samples are the values of no such type, as for a column of one type
+    raise _dtype_error(series, types, col_name, _union_invalid_mask(series, types))
+
+
 def _check_supported_types(types: tuple[Any, ...], col_name: str) -> None:
     """Reject a type no column can hold, whatever the column's dtype or values."""
     for t in types:
@@ -634,7 +691,7 @@ def _check_column_type(
         allowed_values = get_args(base_type)
         if not is_optional and None not in allowed_values and series.null_count() > 0:
             raise _null_error(series, col_name)
-        _check_all_null_dtype(series, literal_types(allowed_values), col_name)
+        _check_literal_types(series, literal_types(allowed_values), col_name)
         if (col_name, "literal") not in passed:
             # is_in propagates nulls, so nulls never count as invalid values here
             invalid_mask = ~is_in_values(series, allowed_values)
@@ -660,24 +717,7 @@ def _check_column_type(
         # Before the types, as for other columns
         if not is_optional and series.null_count() > 0:
             raise _null_error(series, col_name)
-        _check_all_null_dtype(series, union_types, col_name)
-        # Check if each value matches at least one of the union types
-        invalid_mask = _invalid_value_mask(
-            series,
-            lambda value: any(TYPE_CHECKERS[t].value(value) for t in union_types),
-            null_valid=True,
-        )
-        if invalid_mask.any():
-            samples, total_invalid = get_invalid_samples(series, invalid_mask)
-            raise ValidationError.new_with_samples(
-                col_name,
-                f"expected {_type_names(union_types)}, got {series.dtype}",
-                samples,
-                total_invalid,
-                repr,
-                check="dtype",
-                failures=invalid_values(series, invalid_mask),
-            )
+        _check_union_values(series, union_types, col_name)
 
         _apply_validators(series, validators, col_name, passed, errors)
         return

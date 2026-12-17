@@ -431,6 +431,24 @@ The ``Literal`` type is useful for columns that should only contain specific val
    })
    DataFrame[OrderSchema](df_invalid)  # ValidationError
 
+A ``Literal`` column is checked as a column of the type of its values before its values are
+compared, so ``Literal[1, 2, 3]`` takes the dtypes an ``int`` column takes. A ``float64``
+column of ``[1.0, 2.0]`` or a ``bool`` column fails, though ``1.0 == 1`` and ``True == 1``,
+and so does an ``object`` column of Python ints with pandas, as for an ``int`` column. A
+``Literal`` of values of several types, such as ``Literal["a", 0]``, takes what the union
+``str | int`` takes. A pandas ``category`` column is read by the dtype of its categories, and
+a polars ``Categorical`` or ``Enum`` column passes where ``str`` does. Use
+``DataFrame[Schema].coerce`` to convert a column such as ``float64`` to the type of the
+values of a ``Literal`` of one type:
+
+.. code-block:: python
+
+   class PrioritySchema(Protocol):
+       priority: Literal[1, 2, 3]
+
+   df = pd.DataFrame({"priority": [1.0, 2.0]})
+   validated_df = DataFrame[PrioritySchema].coerce(df)  # priority is int64
+
 pandas ExtensionDtype
 ~~~~~~~~~~~~~~~~~~~~~
 
