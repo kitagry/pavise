@@ -35,7 +35,7 @@ from pavise._pandas.markers import marker_dtype, marker_fits
 from pavise._pandas.nested import check_nested_column
 from pavise._pandas.validator_impl import (
     MAX_SAMPLE_SIZE,
-    _to_python_scalar,
+    _to_python_scalars,
     apply_validators,
     get_invalid_samples,
     invalid_values,
@@ -668,7 +668,7 @@ def _null_error(series: pd.Series, col_name: str, label: str | None = None) -> V
         "is non-optional but contains null values",
         column_name=col_name,
         check="nullable",
-        failures=lambda: [(_to_python_scalar(row), None) for row in null_rows],
+        failures=lambda: [(row, None) for row in _to_python_scalars(null_rows.tolist())],
         label=label,
     )
 

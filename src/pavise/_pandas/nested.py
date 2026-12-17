@@ -24,7 +24,12 @@ from pavise._annotations import (
     scalar_types,
 )
 from pavise._errors import ErrorCollector
-from pavise._pandas.validator_impl import MAX_SAMPLE_SIZE, _to_python_scalar, find_violation
+from pavise._pandas.validator_impl import (
+    MAX_SAMPLE_SIZE,
+    _to_python_scalar,
+    _to_python_scalars,
+    find_violation,
+)
 from pavise._violation import Violation, check_name, with_length
 from pavise.exceptions import Failures, ValidationError
 from pavise.validators import MaxLen, MinLen
@@ -254,12 +259,12 @@ def _raise_for_positions(
 def _row_values(series: pd.Series, positions: npt.NDArray[np.intp], values: Any) -> Failures:
     """The row label of each position with the Arrow value found there, or None if no values."""
 
+    # Taken now, so the error keeps only the failing labels rather than the whole column
+    labels = series.index[positions]
+
     def failures() -> list[tuple[Any, Any]]:
         found = [None] * len(positions) if values is None else values.to_pylist()
-        return [
-            (_to_python_scalar(series.index[pos]), value)
-            for pos, value in zip(positions.tolist(), found)
-        ]
+        return list(zip(_to_python_scalars(labels.tolist()), found))
 
     return failures
 
