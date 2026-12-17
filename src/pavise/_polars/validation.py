@@ -414,6 +414,12 @@ def _check_lazyframe_column_type(
         # applying the validators: polars gives pl.Null to a column without values
         col_dtype = TYPE_TO_DTYPE[base_type]
 
+    # As DataFrame[S] does, before the dtype or the validators: no column can hold such a type
+    if isinstance(base_type, tuple):
+        _check_supported_types(base_type, col_name)
+    elif not is_dtype_annotation(base_type) and get_origin(base_type) is not Literal:
+        _check_supported_types((base_type,), col_name)
+
     # Orderability depends only on the dtype, so reject it here instead of waiting for collect()
     for validator in validators:
         if isinstance(validator, BOUND_VALIDATORS):
@@ -441,16 +447,9 @@ def _check_lazyframe_column_type(
             )
         return
 
-    # Handle Union types (represented as tuple) - for LazyFrame,
-    # we can only check dtype compatibility
     if isinstance(base_type, tuple):
-        # For Union types in LazyFrame, we can't validate mixed values at schema level
-        # Just check if the dtype is object (which can hold multiple types)
-        # Full validation happens on collect()
+        # Which member each value has is known only from the values, checked on collect()
         return
-
-    if base_type not in TYPE_CHECKERS:
-        raise ValidationError(f"unsupported type: {base_type}", column_name=col_name)
 
     checker = TYPE_CHECKERS[base_type]
     if not checker.dtype(col_dtype):
@@ -576,6 +575,13 @@ def _check_all_null_dtype(series: pl.Series, types: tuple[Any, ...], col_name: s
         )
 
 
+def _check_supported_types(types: tuple[Any, ...], col_name: str) -> None:
+    """Reject a type no column can hold, whatever the column's dtype or values."""
+    for t in types:
+        if t not in TYPE_CHECKERS:
+            raise ValidationError(f"unsupported type: {t}", column_name=col_name)
+
+
 def _check_column_exists(df: pl.DataFrame, col_name: str) -> None:
     """Check if a column exists in the DataFrame."""
     if col_name not in df.columns:
@@ -637,10 +643,7 @@ def _check_column_type(
     # Handle Union types (represented as tuple)
     if isinstance(base_type, tuple):
         union_types = base_type
-        # Check if all types in the union are supported
-        for union_type in union_types:
-            if union_type not in TYPE_CHECKERS:
-                raise ValidationError(f"unsupported type: {union_type}", column_name=col_name)
+        _check_supported_types(union_types, col_name)
 
         # Before the types, as for other columns
         if not is_optional and series.null_count() > 0:
@@ -667,8 +670,7 @@ def _check_column_type(
         _apply_validators(series, validators, col_name, passed, errors)
         return
 
-    if base_type not in TYPE_CHECKERS:
-        raise ValidationError(f"unsupported type: {base_type}", column_name=col_name)
+    _check_supported_types((base_type,), col_name)
 
     checker = TYPE_CHECKERS[base_type]
     col_dtype = series.dtype
