@@ -2,8 +2,9 @@ name: Property-based tests
 
 on:
   schedule:
-    # Every day at 03:00 JST
-    - cron: "0 18 * * *"
+    # Every day at 03:17 JST. Off the hour: GitHub can delay or drop scheduled runs at the
+    # top of the hour, when load is highest
+    - cron: "17 18 * * *"
   workflow_dispatch:
     inputs:
       self_test:
