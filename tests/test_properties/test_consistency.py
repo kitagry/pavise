@@ -188,7 +188,10 @@ def test_coerce_gives_valid_dataframes_with_the_same_values(backend: Backend, da
         if c.kind in KNOWN_COERCE_GAPS.get(backend, ()):
             how = "keep"
         series = valid[c.name] if backend == "pandas" else valid.get_column(c.name)
-        if how == "loosen":
+        # coerce leaves a column of several types holding values as it is, a union or a Literal
+        # of values of several types alike, as it cannot tell which type to convert to
+        several_types = c.kind == "union" or (c.kind == "literal" and c.needs_override)
+        if how == "loosen" and not several_types:
             series = loosened(series)
         elif how == "nulls":
             series = all_null(series, data.draw(st.sampled_from(ALL_NULL_DTYPES[backend])))
@@ -300,21 +303,11 @@ def test_pandas_and_polars_agree(data: st.DataObject):
     note(f"pandas dtypes: {pandas_df.dtypes.to_dict()}, polars schema: {polars_df.schema}")
     schema = build(spec)
     validations: dict[str, Callable[[], object]] = {
-        "polars": lambda: PolarsDataFrame[schema](polars_df)
+        "polars": lambda: PolarsDataFrame[schema](polars_df),
+        "polars lazy": lambda: LazyFrame[schema](polars_df.lazy()).collect(),
     }
     if not datetimes_for_date:
         validations["pandas"] = lambda: PandasDataFrame[schema](pandas_df)
-    # DataFrame accepts Literal values in a dtype of none of their types, which LazyFrame
-    # rejects: #250
-    other_type = any(
-        {type(v) for v in columns.get(c.name, []) if v is not None} - {type(v) for v in c.literals}
-        for c in spec.all_columns()
-        if c.kind == "literal"
-    )
-    if not other_type:
-        validations["polars lazy"] = lambda: LazyFrame[schema](polars_df.lazy()).collect()
-    # With pandas and LazyFrame both left out, polars has nothing to agree with
-    assume(len(validations) > 1)
     outcomes = {}
     for name, validate in validations.items():
         try:
