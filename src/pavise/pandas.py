@@ -207,6 +207,8 @@ class DataFrame(pd.DataFrame, Generic[SchemaT_co]):
 
             if column.marker is not None:
                 dtype = declared_dtype(base_type, column.marker, nullable=False)
+            elif column.base_type is int and column.nullable:
+                dtype = declared_dtype(int, None, nullable=True)
             else:
                 dtype = _get_dtype_for_type(base_type, col_name)
             columns[col_name] = pd.Series([], dtype=dtype)
