@@ -702,14 +702,18 @@ pandas Backend
    class UserSchema(Protocol):
        user_id: int
        name: str
-       age: int
+       age: int | None
 
    # Create an empty DataFrame with the correct schema
    empty_df = DataFrame[UserSchema].make_empty()
 
    # Result: Empty DataFrame with columns [user_id, name, age]
    # - len(empty_df) == 0
-   # - Columns have correct dtypes (int64, object, int64)
+   # - Columns have dtypes (int64, object, Int64)
+
+For plain ``int | None`` and ``Optional[int]`` columns, ``make_empty()`` uses
+the nullable pandas ``Int64`` dtype so the column can hold missing values. A plain
+``int`` column uses ``int64``. Explicit dtypes and width markers take precedence.
 
 polars Backend
 ~~~~~~~~~~~~~~

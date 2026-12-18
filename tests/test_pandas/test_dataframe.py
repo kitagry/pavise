@@ -750,12 +750,27 @@ def test_empty_creates_empty_dataframe_with_optional_types():
         {
             "user_id": pd.Series([], dtype="int64"),
             "email": pd.Series([], dtype="object"),
-            "age": pd.Series(
-                [], dtype="int64"
-            ),  # Empty DataFrame can use int64 even for Optional[int]
+            "age": pd.Series([], dtype="Int64"),
         }
     )
     pd.testing.assert_frame_equal(result, expected)
+
+
+def test_make_empty_uses_nullable_integers_for_optional_int_columns():
+    class Schema(Protocol):
+        required: int
+        optional: int | None
+        explicit: pd.Int32Dtype | None
+        mixed: int | str | None
+
+    result = DataFrame[Schema].make_empty()
+
+    assert result.dtypes.to_dict() == {
+        "required": "int64",
+        "optional": pd.Int64Dtype(),
+        "explicit": pd.Int32Dtype(),
+        "mixed": "int64",
+    }
 
 
 def test_empty_creates_empty_dataframe_with_notrequired_types():
